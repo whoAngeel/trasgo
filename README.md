@@ -20,3 +20,13 @@ grpcurl -plaintext \
   localhost:50051 \
   worker.v1.WorkerService/Ping
 ```
+
+### GET WORKER GRPCURL
+```
+grpcurl -plaintext \
+  -import-path proto \
+  -proto worker/v1/worker.proto \
+  -d '{"worker_id":"desktop-01"}' \
+  localhost:50051 \
+  worker.v1.WorkerService/GetWorker
+```

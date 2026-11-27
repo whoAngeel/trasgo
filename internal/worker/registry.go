@@ -40,6 +40,24 @@ func (r *Registry) Register(w Worker) Worker {
 	return w
 }
 
+func (r *Registry) Heartbeat(id string, state State) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	w, exists := r.workers[id]
+
+	if !exists {
+		return false
+	}
+
+	w.State = state
+	w.LastSeen = time.Now()
+
+	r.workers[id] = w
+
+	return true
+}
+
 func (r *Registry) Get(id string) (Worker, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

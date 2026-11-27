@@ -64,6 +64,21 @@ func parseWorkerState(state pb.WorkerState) (worker.State, error) {
 	}
 }
 
+func toProtoState(state worker.State) pb.WorkerState {
+	switch state {
+	case worker.StateIdle:
+		return pb.WorkerState_WORKER_STATE_IDLE
+	case worker.StateBusy:
+		return pb.WorkerState_WORKER_STATE_BUSY
+	case worker.StatePaused:
+		return pb.WorkerState_WORKER_STATE_PAUSED
+	case worker.StateOffline:
+		return pb.WorkerState_WORKER_STATE_OFFLINE
+	default:
+		return pb.WorkerState_WORKER_STATE_UNSPECIFIED
+	}
+}
+
 func (s *workerServer) RegisterWorker(
 	ctx context.Context,
 	req *pb.RegisterWorkerRequest,
@@ -102,6 +117,73 @@ func (s *workerServer) RegisterWorker(
 		WorkerId:                 registered.ID,
 		RegisteredAt:             registered.RegisteredAt.Unix(),
 		HeartbeatIntervalSeconds: 10,
+	}, nil
+}
+
+func (s *workerServer) Heartbeat(
+	ctx context.Context,
+	req *pb.HeartbeatRequest,
+) (*pb.HeartbeatResponse, error) {
+	id := strings.TrimSpace(req.GetWorkerId())
+
+	if id == "" {
+		return nil, status.Error(
+			codes.InvalidArgument, "worker_id is required",
+		)
+	}
+
+	state, err := parseWorkerState(req.GetState())
+	if err != nil {
+		return nil, err
+	}
+
+	if err := ctx.Err(); err != nil {
+		return nil, status.FromContextError(err).Err()
+	}
+
+	if !s.registry.Heartbeat(id, state) {
+		return nil, status.Error(
+			codes.NotFound, "worker not registered",
+		)
+	}
+
+	log.Printf("Heartbeat: id=%s state=%s", id, state)
+
+	return &pb.HeartbeatResponse{
+		ServerTime: time.Now().Unix(),
+	}, nil
+}
+
+func (s *workerServer) GetWorker(
+	ctx context.Context, req *pb.GetWorkerRequest,
+) (*pb.GetWorkerResponse, error) {
+	id := strings.TrimSpace(req.GetWorkerId())
+
+	if id == "" {
+		return nil, status.Error(
+			codes.InvalidArgument, "worker_id is required",
+		)
+	}
+
+	w, exists := s.registry.Get(id)
+
+	if !exists {
+		return nil, status.Error(
+			codes.NotFound, "worker not registered",
+		)
+	}
+
+	state := w.EffctiveState(time.Now(), 30*time.Second)
+
+	return &pb.GetWorkerResponse{
+		WorkerId:     w.ID,
+		Hostname:     w.Hostname,
+		GpuModel:     w.GPUModel,
+		VramBytes:    w.VRAMBytes,
+		Capabilities: w.Capabilities,
+		State:        toProtoState(state),
+		RegisteredAt: w.RegisteredAt.Unix(),
+		LastSeen:     w.LastSeen.Unix(),
 	}, nil
 }
 

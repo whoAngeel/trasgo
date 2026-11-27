@@ -9,7 +9,9 @@ service WorkerService {
 
   rpc RegisterWorker(RegisterWorkerRequest) returns (RegisterWorkerResponse);
 
-//   rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+  rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+
+  rpc GetWorker(GetWorkerRequest) returns (GetWorkerResponse);
 }
 
 message PingRequest {
@@ -43,4 +45,28 @@ enum WorkerState {
     WORKER_STATE_IDLE = 2;
     WORKER_STATE_BUSY = 3;
     WORKER_STATE_PAUSED = 4;
+}
+
+message HeartbeatRequest {
+  string worker_id = 1;
+  WorkerState state = 2;
+}
+
+message HeartbeatResponse {
+  int64 server_time = 1;
+}
+
+message GetWorkerRequest {
+  string worker_id = 1;
+}
+
+message GetWorkerResponse {
+  string worker_id = 1;
+  string hostname = 2;
+  string gpu_model = 3;
+  uint64 vram_bytes = 4;
+  repeated string capabilities = 5;
+  WorkerState state = 6;
+  int64 registered_at = 7;
+  int64 last_seen = 8;
 }

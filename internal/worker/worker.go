@@ -22,3 +22,13 @@ type Worker struct {
 	RegisteredAt time.Time
 	LastSeen     time.Time
 }
+
+func (w Worker) EffctiveState(
+	now time.Time,
+	ttl time.Duration,
+) State {
+	if now.Sub(w.LastSeen) >= ttl {
+		return StateOffline
+	}
+	return w.State
+}
