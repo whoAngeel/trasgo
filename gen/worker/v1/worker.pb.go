@@ -24,6 +24,7 @@ const (
 type PingRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	WorkerId      string                 `protobuf:"bytes,1,opt,name=worker_id,json=workerId,proto3" json:"worker_id,omitempty"`
+	Hostname      string                 `protobuf:"bytes,2,opt,name=hostname,proto3" json:"hostname,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -61,6 +62,13 @@ func (*PingRequest) Descriptor() ([]byte, []int) {
 func (x *PingRequest) GetWorkerId() string {
 	if x != nil {
 		return x.WorkerId
+	}
+	return ""
+}
+
+func (x *PingRequest) GetHostname() string {
+	if x != nil {
+		return x.Hostname
 	}
 	return ""
 }
@@ -121,15 +129,16 @@ var File_worker_v1_worker_proto protoreflect.FileDescriptor
 
 const file_worker_v1_worker_proto_rawDesc = "" +
 	"\n" +
-	"\x16worker/v1/worker.proto\x12\tworker.v1\"*\n" +
+	"\x16worker/v1/worker.proto\x12\tworker.v1\"F\n" +
 	"\vPingRequest\x12\x1b\n" +
-	"\tworker_id\x18\x01 \x01(\tR\bworkerId\"I\n" +
+	"\tworker_id\x18\x01 \x01(\tR\bworkerId\x12\x1a\n" +
+	"\bhostname\x18\x02 \x01(\tR\bhostname\"I\n" +
 	"\fPingResponse\x12\x18\n" +
 	"\amessage\x18\x01 \x01(\tR\amessage\x12\x1f\n" +
 	"\vserver_time\x18\x02 \x01(\x03R\n" +
 	"serverTime2H\n" +
 	"\rWorkerService\x127\n" +
-	"\x04Ping\x12\x16.worker.v1.PingRequest\x1a\x17.worker.v1.PingResponseB4Z2github.com/WhoAngeel/worker/gen/worker/v1;workerv1b\x06proto3"
+	"\x04Ping\x12\x16.worker.v1.PingRequest\x1a\x17.worker.v1.PingResponseB4Z2github.com/whoAngeel/worker/gen/worker/v1;workerv1b\x06proto3"
 
 var (
 	file_worker_v1_worker_proto_rawDescOnce sync.Once

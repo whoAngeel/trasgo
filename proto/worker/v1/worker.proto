@@ -2,7 +2,7 @@ syntax = "proto3";
 
 package worker.v1;
 
-option go_package = "github.com/WhoAngeel/worker/gen/worker/v1;workerv1";
+option go_package = "github.com/whoAngeel/worker/gen/worker/v1;workerv1";
 
 service WorkerService {
   rpc Ping(PingRequest) returns (PingResponse);
@@ -10,6 +10,7 @@ service WorkerService {
 
 message PingRequest {
   string worker_id = 1;
+  string hostname = 2;
 }
 
 message PingResponse {
