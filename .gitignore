@@ -25,3 +25,17 @@
 go.work
 
 # End of https://www.toptal.com/developers/gitignore/api/go
+
+### Project-specific ###
+
+# Código generado por protoc (regenerar según el README)
+gen/
+
+# Binarios compilados con go build ./cmd/...
+/server
+/client
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store

@@ -1,0 +1,58 @@
+package worker
+
+import (
+	"slices"
+	"sync"
+	"time"
+)
+
+type Registry struct {
+	mu      sync.RWMutex
+	workers map[string]Worker
+}
+
+func NewRegistry() *Registry {
+	return &Registry{
+		workers: make(map[string]Worker),
+	}
+}
+
+func (r *Registry) Register(w Worker) Worker {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	now := time.Now()
+
+	existing, exists := r.workers[w.ID]
+	if exists {
+		w.RegisteredAt = existing.RegisteredAt
+	} else {
+		w.RegisteredAt = now
+	}
+
+	w.LastSeen = now
+	w.Capabilities = slices.Clone(w.Capabilities)
+
+	r.workers[w.ID] = w
+
+	w.Capabilities = slices.Clone(w.Capabilities)
+
+	return w
+}
+
+func (r *Registry) Get(id string) (Worker, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	w, exists := r.workers[id]
+	w.Capabilities = slices.Clone(w.Capabilities)
+
+	return w, exists
+}
+
+func (r *Registry) Count() int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	return len(r.workers)
+}
