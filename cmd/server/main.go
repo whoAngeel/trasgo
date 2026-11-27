@@ -4,9 +4,12 @@ import (
 	"context"
 	"log"
 	"net"
+	"strings"
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	pb "github.com/whoAngeel/worker/gen/worker/v1"
 )
@@ -19,7 +22,22 @@ func (s *workerServer) Ping(
 	ctx context.Context,
 	req *pb.PingRequest,
 ) (*pb.PingResponse, error) {
+	if strings.TrimSpace(req.GetWorkerId()) == "" {
+		return nil, status.Error(
+			codes.InvalidArgument,
+			"worker_id is required",
+		)
+	}
+
 	log.Printf("Ping received from: %s, Hostname: %s", req.GetWorkerId(), req.GetHostname())
+
+	// select {
+	// case <-ctx.Done():
+	// 	log.Printf("Operation cancelled: %v", ctx.Err())
+	// 	return nil, status.FromContextError(ctx.Err()).Err()
+	// case <-time.After(5 * time.Second):
+	// 	log.Println("Operation completed")
+	// }
 
 	return &pb.PingResponse{
 		Message:    "pong",

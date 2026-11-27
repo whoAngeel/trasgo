@@ -6,6 +6,10 @@ option go_package = "github.com/whoAngeel/worker/gen/worker/v1;workerv1";
 
 service WorkerService {
   rpc Ping(PingRequest) returns (PingResponse);
+
+  rpc RegisterWorker(RegisterWorkerRequest) returns (RegisterWorkerResponse);
+
+//   rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
 }
 
 message PingRequest {
@@ -16,4 +20,27 @@ message PingRequest {
 message PingResponse {
   string message = 1;
   int64 server_time = 2;
+}
+
+message RegisterWorkerRequest {
+    string worker_id = 1;
+    string hostname = 2;
+    string gpu_model = 3;
+    uint64 vram_bytes = 4;
+    repeated string capabilities = 5;
+    WorkerState state = 6;
+}
+
+message RegisterWorkerResponse {
+    string worker_id = 1;
+    int64 registered_at = 2;
+    uint32 heartbeat_interval_seconds = 3;
+}
+
+enum WorkerState {
+    WORKER_STATE_UNSPECIFIED = 0;
+    WORKER_STATE_OFFLINE = 1;
+    WORKER_STATE_IDLE = 2;
+    WORKER_STATE_BUSY = 3;
+    WORKER_STATE_PAUSED = 4;
 }

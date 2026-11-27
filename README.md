@@ -10,3 +10,13 @@ protoc -I proto \
   --go-grpc_opt=paths=source_relative \
   proto/worker/v1/worker.proto
 ```
+
+### Client GPRCurl 
+```
+grpcurl -plaintext \
+  -import-path proto \
+  -proto worker/v1/worker.proto \
+  -d '{}' \
+  localhost:50051 \
+  worker.v1.WorkerService/Ping
+```

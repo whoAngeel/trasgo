@@ -25,16 +25,33 @@ func main() {
 
 	ctx, cancel := context.WithTimeout(
 		context.Background(),
-		3*time.Second,
+		7*time.Second,
 	)
+	// ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// time.Sleep(5 * time.Second)
+	// go func() { // Simulate a manual cancellation
+	// 	time.Sleep(2 * time.Second)
+	// 	cancel()
+	// }()
+
+	// time.Sleep(3 * time.Second)
 
 	response, err := client.Ping(ctx, &pb.PingRequest{
 		WorkerId: "desktop-13",
 		Hostname: "platinum",
 	})
+
+	// response := &pb.RegisterWorkerRequest{
+	// 	WorkerId:  "desktop-01",
+	// 	Hostname:  "desktop",
+	// 	GpuModel:  "RTX 4070",
+	// 	VramBytes: 12 * 1024 * 1024 * 1024, // 12GB
+	// 	Capabilities: []string{
+	// 		"ocr",
+	// 		"object_detection",
+	// 	},
+	// }
 
 	if err != nil {
 		log.Fatal(err)
