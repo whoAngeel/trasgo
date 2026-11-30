@@ -12,6 +12,8 @@ service WorkerService {
   rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
 
   rpc GetWorker(GetWorkerRequest) returns (GetWorkerResponse);
+
+  rpc Connect(stream WorkerMessage) returns (stream CoordinatorMessage);
 }
 
 message PingRequest {
@@ -69,4 +71,18 @@ message GetWorkerResponse {
   WorkerState state = 6;
   int64 registered_at = 7;
   int64 last_seen = 8;
+}
+
+message WorkerMessage{
+  string worker_id = 1;
+
+  oneof payload{
+    HeartbeatRequest heartbeat = 2;
+  }
+}
+
+message CoordinatorMessage {
+  oneof payload {
+    HeartbeatResponse heartbeat_ack = 1;
+  }
 }

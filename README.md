@@ -23,10 +23,11 @@ grpcurl -plaintext \
 
 ### GET WORKER GRPCURL
 ```
-grpcurl -plaintext \
+watch -n 2 'grpcurl -plaintext \
   -import-path proto \
   -proto worker/v1/worker.proto \
-  -d '{"worker_id":"desktop-01"}' \
+  -d "{\"worker_id\":\"desktop-01\"}" \
   localhost:50051 \
-  worker.v1.WorkerService/GetWorker
+  worker.v1.WorkerService/GetWorker'
+
 ```

@@ -38,4 +38,5 @@ gen/
 # Editors / OS
 .idea/
 .vscode/
+.zed/
 .DS_Store

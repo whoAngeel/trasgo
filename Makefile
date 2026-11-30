@@ -1,4 +1,4 @@
-.PHONY: proto server client build
+.PHONY: proto server client build stream-client
 
 proto:
 	protoc -I proto \
@@ -16,3 +16,6 @@ client:
 
 build:
 	go build ./...
+
+stream-client:
+	go run ./cmd/stream-client

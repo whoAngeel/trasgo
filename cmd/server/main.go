@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"io"
 	"log"
 	"net"
 	"strings"
@@ -14,6 +15,8 @@ import (
 	pb "github.com/whoAngeel/worker/gen/worker/v1"
 	"github.com/whoAngeel/worker/internal/worker"
 )
+
+const simulateUnresponsiveServer = false
 
 type workerServer struct {
 	pb.UnimplementedWorkerServiceServer
@@ -185,6 +188,57 @@ func (s *workerServer) GetWorker(
 		RegisteredAt: w.RegisteredAt.Unix(),
 		LastSeen:     w.LastSeen.Unix(),
 	}, nil
+}
+
+func (s *workerServer) Connect(stream pb.WorkerService_ConnectServer) error {
+	log.Println("Worker stream opened")
+	defer log.Println("Worker stream closed")
+
+	for {
+		msg, err := stream.Recv()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+
+		heartbeat := msg.GetHeartbeat()
+
+		if heartbeat == nil {
+			return status.Error(codes.InvalidArgument, "unsupported message")
+		}
+		if msg.GetWorkerId() != heartbeat.GetWorkerId() {
+			return status.Error(codes.InvalidArgument, "worker identity mismatch")
+		}
+
+		response, err := s.Heartbeat(stream.Context(), heartbeat)
+		if err != nil {
+			return err
+		}
+
+		if simulateUnresponsiveServer {
+			log.Println("Simulating unresponsive server")
+
+			<-stream.Context().Done()
+
+			log.Println("Stream context canceled")
+
+			return status.FromContextError(
+				stream.Context().Err(),
+			).Err()
+		}
+
+		err = stream.Send(&pb.CoordinatorMessage{
+			Payload: &pb.CoordinatorMessage_HeartbeatAck{
+				HeartbeatAck: response,
+			},
+		})
+
+		if err != nil {
+			return err
+		}
+	}
 }
 
 func main() {
