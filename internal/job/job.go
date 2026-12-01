@@ -1,0 +1,99 @@
+package job
+
+import (
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+type State string
+
+const (
+	StatePending   State = "pending"
+	StateAssigned  State = "assigned"
+	StateRunning   State = "running"
+	StateCompleted State = "completed"
+	StateFailed    State = "failed"
+	StateCanceled  State = "canceled"
+)
+
+type Type string
+
+const (
+	TypeSimulation Type = "simulation"
+	TypeOCR        Type = "ocr"
+	TypeDetection  Type = "object_detection"
+)
+
+type Job struct {
+	ID       string
+	Type     Type
+	State    State
+	WorkerID string
+
+	Input  string
+	Result string
+	Error  string
+
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+	StartedAt  time.Time
+	FinishedAt time.Time
+}
+
+var (
+	ErrNotFound = errors.New("job not found")
+
+	ErrAlreadyExists = errors.New("job already exists")
+
+	ErrInvalidTransition = errors.New("invalid job state transition")
+
+	ErrInvalidJob = errors.New("invalid job")
+)
+
+func (s State) IsTerminal() bool {
+	switch s {
+	case StateCompleted, StateFailed, StateCanceled:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s State) CanTransitionTo(next State) bool {
+	switch s {
+	case StatePending:
+		return next == StateAssigned || next == StateCanceled
+	case StateAssigned:
+		return next == StateRunning || next == StateCanceled || next == StatePending
+	case StateRunning:
+		return next == StateCompleted || next == StateFailed || next == StateCanceled
+	default:
+		return false
+	}
+}
+
+func New(jobType Type, input string) (Job, error) {
+	switch jobType {
+	case TypeSimulation, TypeOCR, TypeDetection:
+	default:
+		return Job{}, ErrInvalidJob
+	}
+
+	if strings.TrimSpace(input) == "" {
+		return Job{}, ErrInvalidJob
+	}
+
+	now := time.Now()
+
+	return Job{
+		ID:        uuid.NewString(),
+		Type:      jobType,
+		State:     StatePending,
+		Input:     input,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}, nil
+}
