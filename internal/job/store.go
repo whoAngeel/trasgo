@@ -1,6 +1,8 @@
 package job
 
 import (
+	"cmp"
+	"slices"
 	"sync"
 	"time"
 )
@@ -73,4 +75,153 @@ func (s *Store) Assign(
 	s.jobs[id] = j
 
 	return j, nil
+}
+
+func (s *Store) Start(id, workerID string) (Job, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	j, exists := s.jobs[id]
+
+	if !exists {
+		return Job{}, ErrNotFound
+	}
+
+	if j.WorkerID != workerID {
+		return Job{}, ErrWorkerMismatch
+	}
+
+	if !j.State.CanTransitionTo(StateRunning) {
+		return Job{}, ErrInvalidTransition
+	}
+
+	now := time.Now()
+
+	j.State = StateRunning
+	j.StartedAt = now
+	j.UpdatedAt = now
+
+	s.jobs[id] = j
+	return j, nil
+}
+
+func (s *Store) Complete(id, workerID, result string) (Job, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	j, exists := s.jobs[id]
+
+	if !exists {
+		return Job{}, ErrNotFound
+	}
+
+	if workerID == "" {
+		return Job{}, ErrInvalidJob
+	}
+
+	if !j.State.CanTransitionTo(StateCompleted) {
+		return Job{}, ErrInvalidTransition
+	}
+
+	if j.WorkerID != workerID {
+		return Job{}, ErrWorkerMismatch
+	}
+
+	now := time.Now()
+
+	j.State = StateCompleted
+	j.Result = result
+	j.UpdatedAt = now
+	j.FinishedAt = now
+
+	s.jobs[id] = j
+
+	return j, nil
+}
+
+func (s *Store) Fail(id, workerID, reason string) (Job, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	j, exists := s.jobs[id]
+
+	if !exists {
+		return Job{}, ErrNotFound
+	}
+
+	if workerID == "" {
+		return Job{}, ErrInvalidJob
+	}
+
+	if !j.State.CanTransitionTo(StateFailed) {
+		return Job{}, ErrInvalidTransition
+	}
+
+	if j.WorkerID != workerID {
+		return Job{}, ErrWorkerMismatch
+	}
+
+	now := time.Now()
+
+	j.State = StateFailed
+	j.Error = reason
+	j.UpdatedAt = now
+	j.FinishedAt = now
+
+	s.jobs[id] = j
+
+	return j, nil
+}
+
+func (s *Store) Release(id, workerID string) (Job, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	j, exists := s.jobs[id]
+
+	if !exists {
+		return Job{}, ErrNotFound
+	}
+
+	if workerID == "" {
+		return Job{}, ErrInvalidJob
+	}
+
+	if j.WorkerID != workerID {
+		return Job{}, ErrWorkerMismatch
+	}
+
+	if !j.State.CanTransitionTo(StatePending) {
+		return Job{}, ErrInvalidTransition
+	}
+
+	j.State = StatePending
+	j.WorkerID = ""
+	j.UpdatedAt = time.Now()
+
+	s.jobs[id] = j
+	return j, nil
+}
+
+func (s *Store) ListPending() []Job {
+	s.mu.RLock()
+
+	pending := make([]Job, 0, len(s.jobs))
+
+	for _, j := range s.jobs {
+		if j.State == StatePending {
+			pending = append(pending, j)
+		}
+	}
+
+	s.mu.RUnlock()
+
+	slices.SortFunc(pending, func(a, b Job) int {
+		if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+
+	return pending
 }

@@ -51,6 +51,8 @@ var (
 	ErrInvalidTransition = errors.New("invalid job state transition")
 
 	ErrInvalidJob = errors.New("invalid job")
+
+	ErrWorkerMismatch = errors.New("worker mismatch")
 )
 
 func (s State) IsTerminal() bool {
