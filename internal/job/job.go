@@ -33,9 +33,10 @@ type Job struct {
 	State    State
 	WorkerID string
 
-	Input  string
-	Result string
-	Error  string
+	Input    string
+	Result   string
+	Error    string
+	Progress uint32
 
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
@@ -55,6 +56,8 @@ var (
 	ErrWorkerMismatch = errors.New("worker mismatch")
 
 	ErrWorkerBusy = errors.New("worker already has an active job")
+
+	ErrInvalidProgress = errors.New("invalid job progress")
 )
 
 func (s State) IsTerminal() bool {

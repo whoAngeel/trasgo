@@ -110,6 +110,7 @@ func (s *Store) Start(id, workerID string) (Job, error) {
 	j.State = StateRunning
 	j.StartedAt = now
 	j.UpdatedAt = now
+	j.Progress = 0
 
 	s.jobs[id] = j
 	return j, nil
@@ -143,6 +144,7 @@ func (s *Store) Complete(id, workerID, result string) (Job, error) {
 	j.Result = result
 	j.UpdatedAt = now
 	j.FinishedAt = now
+	j.Progress = 100
 
 	s.jobs[id] = j
 
@@ -211,6 +213,43 @@ func (s *Store) Release(id, workerID string) (Job, error) {
 
 	s.jobs[id] = j
 	return j, nil
+}
+
+func (s *Store) UpdateProgress(
+	id string,
+	workerID string,
+	percent uint32,
+) (Job, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	j, exists := s.jobs[id]
+
+	if !exists {
+		return Job{}, ErrNotFound
+	}
+
+	if j.State != StateRunning {
+		return Job{}, ErrInvalidTransition
+	}
+	if workerID == "" {
+		return Job{}, ErrInvalidJob
+	}
+	if j.WorkerID != workerID {
+		return Job{}, ErrWorkerMismatch
+	}
+
+	if percent > 100 || percent < j.Progress {
+		return Job{}, ErrInvalidProgress
+	}
+
+	j.UpdatedAt = time.Now()
+	j.Progress = percent
+
+	s.jobs[id] = j
+
+	return j, nil
+
 }
 
 func (s *Store) ListPending() []Job {

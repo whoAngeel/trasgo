@@ -78,6 +78,9 @@ message WorkerMessage{
 
   oneof payload{
     HeartbeatRequest heartbeat = 2;
+    JobStarted job_started = 3;
+    JobProgress job_progress = 4;
+    JobResult job_result = 5;
   }
 }
 
@@ -92,4 +95,22 @@ message JobAssignment {
     string job_id =1;
     string job_type = 2;
     string input = 3;
+}
+
+message JobStarted {
+    string job_id = 1;
+}
+
+message JobProgress{
+    string job_id = 1;
+    uint32 percent = 2;
+}
+
+message JobResult{
+    string job_id = 1;
+
+    oneof outcome {
+        string result = 2;
+        string error = 3;
+    }
 }
