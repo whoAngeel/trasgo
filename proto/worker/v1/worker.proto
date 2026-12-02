@@ -84,5 +84,12 @@ message WorkerMessage{
 message CoordinatorMessage {
   oneof payload {
     HeartbeatResponse heartbeat_ack = 1;
+    JobAssignment job_assignment =2;
   }
+}
+
+message JobAssignment {
+    string job_id =1;
+    string job_type = 2;
+    string input = 3;
 }

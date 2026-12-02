@@ -68,6 +68,16 @@ func (s *Store) Assign(
 		return Job{}, ErrInvalidTransition
 	}
 
+	for _, existing := range s.jobs {
+		if existing.WorkerID != workerID {
+			continue
+		}
+
+		if existing.State == StateAssigned || existing.State == StateRunning {
+			return Job{}, ErrWorkerBusy
+		}
+	}
+
 	j.State = StateAssigned
 	j.WorkerID = workerID
 	j.UpdatedAt = time.Now()

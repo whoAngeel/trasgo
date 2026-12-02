@@ -53,6 +53,8 @@ var (
 	ErrInvalidJob = errors.New("invalid job")
 
 	ErrWorkerMismatch = errors.New("worker mismatch")
+
+	ErrWorkerBusy = errors.New("worker already has an active job")
 )
 
 func (s State) IsTerminal() bool {

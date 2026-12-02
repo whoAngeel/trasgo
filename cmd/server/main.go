@@ -13,6 +13,8 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/whoAngeel/worker/gen/worker/v1"
+	"github.com/whoAngeel/worker/internal/job"
+	"github.com/whoAngeel/worker/internal/scheduler"
 	"github.com/whoAngeel/worker/internal/worker"
 )
 
@@ -20,7 +22,45 @@ const simulateUnresponsiveServer = false
 
 type workerServer struct {
 	pb.UnimplementedWorkerServiceServer
-	registry *worker.Registry
+	registry  *worker.Registry
+	scheduler *scheduler.Scheduler
+}
+
+func (s *workerServer) dispatchJob(
+	stream pb.WorkerService_ConnectServer,
+	workerID string,
+) error {
+	assigned, ok, err := s.scheduler.TryAssign(workerID)
+
+	if err != nil {
+		log.Printf("Scheduler error: %v", err)
+		return status.Error(
+			codes.Internal,
+			"job assignment failed",
+		)
+	}
+
+	if !ok {
+		return nil
+	}
+
+	msg := &pb.CoordinatorMessage{
+		Payload: &pb.CoordinatorMessage_JobAssignment{
+			JobAssignment: &pb.JobAssignment{
+				JobId:   assigned.ID,
+				JobType: string(assigned.Type),
+				Input:   assigned.Input,
+			},
+		},
+	}
+
+	if err := stream.Send(msg); err != nil {
+		log.Printf("Assignment delivery uncertain: job=%s, errors%v", assigned.ID, err)
+		return err
+	}
+
+	log.Printf("job assignment sent; job=%s worker=%s", assigned.ID, workerID)
+	return nil
 }
 
 func (s *workerServer) Ping(
@@ -217,18 +257,6 @@ func (s *workerServer) Connect(stream pb.WorkerService_ConnectServer) error {
 			return err
 		}
 
-		if simulateUnresponsiveServer {
-			log.Println("Simulating unresponsive server")
-
-			<-stream.Context().Done()
-
-			log.Println("Stream context canceled")
-
-			return status.FromContextError(
-				stream.Context().Err(),
-			).Err()
-		}
-
 		err = stream.Send(&pb.CoordinatorMessage{
 			Payload: &pb.CoordinatorMessage_HeartbeatAck{
 				HeartbeatAck: response,
@@ -236,6 +264,9 @@ func (s *workerServer) Connect(stream pb.WorkerService_ConnectServer) error {
 		})
 
 		if err != nil {
+			return err
+		}
+		if err := s.dispatchJob(stream, heartbeat.GetWorkerId()); err != nil {
 			return err
 		}
 	}
@@ -249,9 +280,31 @@ func main() {
 
 	server := grpc.NewServer()
 	registry := worker.NewRegistry()
+	jobStore := job.NewStore()
+
+	for _, input := range []string{
+		"document-001.pdf",
+		"document-002.pdf",
+		"document-003.pdf",
+	} {
+		j, err := job.New(job.TypeSimulation, input)
+		if err != nil {
+			log.Fatal(err)
+		}
+
+		if err := jobStore.Create(j); err != nil {
+			log.Fatal(err)
+		}
+		log.Printf("Test job created: %s", j.ID)
+	}
+
+	jobScheduler := scheduler.New(
+		jobStore, registry, 30*time.Second,
+	)
 
 	pb.RegisterWorkerServiceServer(server, &workerServer{
-		registry: registry,
+		registry:  registry,
+		scheduler: jobScheduler,
 	})
 
 	log.Println("Worker server is running on 127.0.0.1:50051")

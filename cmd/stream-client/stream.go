@@ -97,6 +97,13 @@ func receiveLoop(
 			default:
 			}
 
+		case *pb.CoordinatorMessage_JobAssignment:
+			assignment := payload.JobAssignment
+			log.Printf("job received: id:%s type=%s input=%s",
+				assignment.GetJobId(),
+				assignment.GetJobType(),
+				assignment.GetInput())
+
 		default:
 			log.Printf(
 				"Unknown coordinator message: %T",

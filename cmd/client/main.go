@@ -116,6 +116,7 @@ func main() {
 		Capabilities: []string{
 			"ocr",
 			"object_detection",
+			"simulation",
 		},
 		State: pb.WorkerState_WORKER_STATE_IDLE,
 	}

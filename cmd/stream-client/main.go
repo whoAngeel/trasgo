@@ -110,6 +110,7 @@ func main() {
 		VramBytes: 12 * 1024 * 1024 * 1024, // 12GB
 		Capabilities: []string{
 			"ocr",
+			"simulation", // todo: delete
 			"object_detection",
 		},
 		State: pb.WorkerState_WORKER_STATE_IDLE,
