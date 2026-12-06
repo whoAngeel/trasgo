@@ -252,6 +252,31 @@ func (s *Store) UpdateProgress(
 
 }
 
+func (s *Store) List() []Job {
+	s.mu.RLock()
+
+	list := make([]Job, 0, len(s.jobs))
+
+	for _, j := range s.jobs {
+		list = append(list, j)
+	}
+
+	s.mu.RUnlock()
+
+	sortJobs(list)
+
+	return list
+}
+
+func sortJobs(jobs []Job) {
+	slices.SortFunc(jobs, func(a, b Job) int {
+		if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+}
+
 func (s *Store) ListPending() []Job {
 	s.mu.RLock()
 
@@ -265,12 +290,7 @@ func (s *Store) ListPending() []Job {
 
 	s.mu.RUnlock()
 
-	slices.SortFunc(pending, func(a, b Job) int {
-		if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.ID, b.ID)
-	})
+	sortJobs(pending)
 
 	return pending
 }

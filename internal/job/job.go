@@ -58,6 +58,8 @@ var (
 	ErrWorkerBusy = errors.New("worker already has an active job")
 
 	ErrInvalidProgress = errors.New("invalid job progress")
+
+	ErrInvalidState = errors.New("invalid job state")
 )
 
 func (s State) IsTerminal() bool {
@@ -79,6 +81,16 @@ func (s State) CanTransitionTo(next State) bool {
 		return next == StateCompleted || next == StateFailed || next == StateCanceled
 	default:
 		return false
+	}
+}
+
+func ParseState(value string) (State, error) {
+	switch State(value) {
+	case StatePending, StateAssigned, StateRunning,
+		StateCompleted, StateFailed, StateCanceled:
+		return State(value), nil
+	default:
+		return "", ErrInvalidState
 	}
 }
 

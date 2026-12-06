@@ -6,7 +6,11 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/http"
+	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"google.golang.org/grpc"
@@ -14,6 +18,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/whoAngeel/worker/gen/worker/v1"
+	"github.com/whoAngeel/worker/internal/httpapi"
 	"github.com/whoAngeel/worker/internal/job"
 	"github.com/whoAngeel/worker/internal/scheduler"
 	"github.com/whoAngeel/worker/internal/worker"
@@ -218,7 +223,7 @@ func (s *workerServer) GetWorker(
 		)
 	}
 
-	state := w.EffctiveState(time.Now(), 30*time.Second)
+	state := w.EffectiveState(time.Now(), 30*time.Second)
 
 	return &pb.GetWorkerResponse{
 		WorkerId:     w.ID,
@@ -402,21 +407,27 @@ func main() {
 	registry := worker.NewRegistry()
 	jobStore := job.NewStore()
 
-	for _, input := range []string{
-		"document-001.pdf",
-		"document-002.pdf",
-		"document-003.pdf",
-	} {
-		j, err := job.New(job.TypeSimulation, input)
-		if err != nil {
-			log.Fatal(err)
-		}
-
-		if err := jobStore.Create(j); err != nil {
-			log.Fatal(err)
-		}
-		log.Printf("Test job created: %s", j.ID)
+	router := httpapi.New(
+		jobStore,
+		registry,
+		30*time.Second,
+	)
+	httpServer := &http.Server{
+		Addr:              "127.0.0.1:3051",
+		Handler:           router,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    16 * 1024,
 	}
+
+	ctx, stop := signal.NotifyContext(
+		context.Background(),
+		os.Interrupt,
+		syscall.SIGTERM,
+	)
+	defer stop()
 
 	jobScheduler := scheduler.New(
 		jobStore, registry, 30*time.Second,
@@ -430,7 +441,13 @@ func main() {
 
 	log.Println("Worker server is running on 127.0.0.1:50051")
 
-	if err := server.Serve(listener); err != nil {
-		log.Fatal(err)
+	if err := serve(
+		ctx, server, listener, httpServer,
+	); err != nil {
+		log.Printf("Coordinator failed :%v", err)
+		os.Exit(1)
 	}
+	// if err := server.Serve(listener); err != nil {
+	// 	log.Fatal(err)
+	// }
 }

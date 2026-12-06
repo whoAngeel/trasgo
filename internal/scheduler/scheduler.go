@@ -34,7 +34,7 @@ func (s *Scheduler) TryAssign(workerID string) (job.Job, bool, error) {
 		return job.Job{}, false, nil
 	}
 
-	if w.EffctiveState(time.Now(), s.ttl) != worker.StateIdle {
+	if w.EffectiveState(time.Now(), s.ttl) != worker.StateIdle {
 		return job.Job{}, false, nil
 	}
 

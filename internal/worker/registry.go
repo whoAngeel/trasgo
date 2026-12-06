@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"cmp"
 	"slices"
 	"sync"
 	"time"
@@ -73,4 +74,23 @@ func (r *Registry) Count() int {
 	defer r.mu.RUnlock()
 
 	return len(r.workers)
+}
+
+func (r *Registry) List() []Worker {
+	r.mu.RLock()
+
+	workers := make([]Worker, 0, len(r.workers))
+
+	for _, w := range r.workers {
+		w.Capabilities = slices.Clone(w.Capabilities)
+		workers = append(workers, w)
+	}
+
+	r.mu.RUnlock()
+
+	slices.SortFunc(workers, func(a, b Worker) int {
+		return cmp.Compare(a.ID, b.ID)
+	})
+
+	return workers
 }

@@ -1,0 +1,81 @@
+package httpapi
+
+import (
+	"slices"
+	"time"
+
+	"github.com/whoAngeel/worker/internal/job"
+	"github.com/whoAngeel/worker/internal/worker"
+)
+
+type CreateJobRequest struct {
+	Type  string `json:"type" binding:"required"`
+	Input string `json:"required,max=4096"`
+}
+
+type JobResponse struct {
+	ID       string `json:"id"`
+	Type     string `json:"type"`
+	State    string `json:"state"`
+	WorkerID string `json:"worker_id,omitempty"`
+
+	Input    string `json:"input"`
+	Progress uint32 `json:"progress"`
+	Result   string `json:"result,omitempty"`
+	Error    string `json:"error,omitempty"`
+
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+}
+
+func toJobResponse(j job.Job) JobResponse {
+	response := JobResponse{
+		ID:        j.ID,
+		Type:      string(j.Type),
+		State:     string(j.State),
+		WorkerID:  j.WorkerID,
+		Input:     j.Input,
+		Progress:  j.Progress,
+		Result:    j.Result,
+		Error:     j.Error,
+		CreatedAt: j.CreatedAt,
+		UpdatedAt: j.UpdatedAt,
+	}
+
+	if !j.StartedAt.IsZero() {
+		response.StartedAt = &j.StartedAt
+	}
+
+	if !j.FinishedAt.IsZero() {
+		response.FinishedAt = &j.FinishedAt
+	}
+
+	return response
+}
+
+type WorkerResponse struct {
+	ID           string    `json:"id"`
+	Hostname     string    `json:"hostname"`
+	GPUModel     string    `json:"gpu_model"`
+	VRAMBytes    uint64    `json:"vram_bytes"`
+	Capabilities []string  `json:"capabilities"`
+	State        string    `json:"state"`
+	RegisteredAt time.Time `json:"registered_at"`
+	LastSeen     time.Time `json:"last_seen"`
+}
+
+func toWorkerResponse(w worker.Worker, state worker.State) WorkerResponse {
+	return WorkerResponse{
+		ID:           w.ID,
+		Hostname:     w.Hostname,
+		GPUModel:     w.GPUModel,
+		VRAMBytes:    w.VRAMBytes,
+		Capabilities: slices.Clone(w.Capabilities),
+		State:        string(state),
+		RegisteredAt: w.RegisteredAt,
+		LastSeen:     w.LastSeen,
+	}
+}

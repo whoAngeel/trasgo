@@ -15,7 +15,7 @@ func TestWorkerEfectiveState(t *testing.T) {
 		LastSeen: now,
 	}
 
-	got := w.EffctiveState(
+	got := w.EffectiveState(
 		now.Add(31*time.Second),
 		ttl,
 	)
@@ -94,11 +94,11 @@ func TestWorkerEffectiveStateTable(t *testing.T) {
 			}
 
 			// Simulamos el paso del tiempo con now.Add, nunca con sleep.
-			got := w.EffctiveState(now.Add(tt.elapsed), ttl)
+			got := w.EffectiveState(now.Add(tt.elapsed), ttl)
 
 			if got != tt.expected {
 				t.Errorf(
-					"EffctiveState(state=%s, elapsed=%v) = %s, want %s",
+					"EffectiveState(state=%s, elapsed=%v) = %s, want %s",
 					tt.state, tt.elapsed, got, tt.expected,
 				)
 			}

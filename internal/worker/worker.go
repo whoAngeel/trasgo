@@ -23,7 +23,7 @@ type Worker struct {
 	LastSeen     time.Time
 }
 
-func (w Worker) EffctiveState(
+func (w Worker) EffectiveState(
 	now time.Time,
 	ttl time.Duration,
 ) State {

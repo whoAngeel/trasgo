@@ -1,0 +1,120 @@
+package httpapi
+
+import (
+	"errors"
+	"net/http"
+
+	"github.com/gin-gonic/gin"
+	"github.com/whoAngeel/worker/internal/job"
+)
+
+func (a *API) createJob(c *gin.Context) {
+	var req CreateJobRequest
+
+	c.Request.Body = http.MaxBytesReader(
+		c.Writer, c.Request.Body, 16*1024,
+	)
+
+	if err := c.ShouldBindJSON(&req); err != nil {
+		var sizeErr *http.MaxBytesError
+
+		if errors.As(err, &sizeErr) {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{
+				"error": "request body too large",
+			})
+			return
+		}
+
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": "bad request",
+		})
+		return
+	}
+
+	j, err := job.New(
+		job.Type(req.Type),
+		req.Input,
+	)
+
+	if err != nil {
+		writeJobError(c, err)
+		return
+	}
+
+	if err := a.jobs.Create(j); err != nil {
+		writeJobError(c, err)
+		return
+	}
+
+	c.Header("Location", "/api/v1/jobs/"+j.ID)
+
+	c.JSON(
+		http.StatusAccepted, toJobResponse(j),
+	)
+}
+
+func (a *API) getJob(c *gin.Context) {
+	id := c.Param("id")
+
+	j, err := a.jobs.Get(id)
+	if err != nil {
+		writeJobError(c, err)
+		return
+	}
+
+	c.JSON(http.StatusOK, toJobResponse(j))
+}
+func (a *API) listJobs(c *gin.Context) {
+	jobs := a.jobs.List()
+
+	stateParam := c.Query("state")
+	if stateParam != "" {
+		state, err := job.ParseState(stateParam)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error": "invalid state",
+			})
+			return
+		}
+
+		filtered := make([]job.Job, 0, len(jobs))
+		for _, j := range jobs {
+			if j.State == state {
+				filtered = append(filtered, j)
+			}
+		}
+		jobs = filtered
+	}
+
+	response := make([]JobResponse, 0, len(jobs))
+	for _, j := range jobs {
+		response = append(response, toJobResponse(j))
+	}
+
+	c.JSON(http.StatusOK, response)
+}
+
+func writeJobError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, job.ErrNotFound):
+		c.JSON(http.StatusNotFound, gin.H{
+			"error": "job not found",
+		})
+
+	case errors.Is(err, job.ErrInvalidJob):
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": "invalid job",
+		})
+
+	case errors.Is(err, job.ErrAlreadyExists),
+		errors.Is(err, job.ErrInvalidTransition):
+		c.JSON(http.StatusConflict, gin.H{
+			"error": err.Error(),
+		})
+
+	default:
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error": "internal server error",
+		})
+	}
+}
