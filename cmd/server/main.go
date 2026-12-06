@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log"
 	"net"
@@ -24,6 +25,7 @@ type workerServer struct {
 	pb.UnimplementedWorkerServiceServer
 	registry  *worker.Registry
 	scheduler *scheduler.Scheduler
+	jobs      *job.Store
 }
 
 func (s *workerServer) dispatchJob(
@@ -230,44 +232,162 @@ func (s *workerServer) GetWorker(
 	}, nil
 }
 
+func toStatusError(err error) error {
+	switch {
+	case err == nil:
+		return nil
+
+	case errors.Is(err, job.ErrNotFound):
+		return status.Error(codes.NotFound, err.Error())
+
+	case errors.Is(err, job.ErrWorkerMismatch):
+		return status.Error(codes.PermissionDenied, err.Error())
+
+	case errors.Is(err, job.ErrInvalidTransition),
+		errors.Is(err, job.ErrWorkerBusy):
+		return status.Error(codes.FailedPrecondition, err.Error())
+
+	case errors.Is(err, job.ErrInvalidProgress),
+		errors.Is(err, job.ErrInvalidJob):
+		return status.Error(codes.InvalidArgument, err.Error())
+
+	default:
+		log.Printf("Internal job error: %v", err)
+		return status.Error(codes.Internal, "internal job error")
+	}
+}
+
+func (s *workerServer) handleJobStarted(
+	workerID string,
+	started *pb.JobStarted,
+) error {
+	if _, err := s.jobs.Start(started.GetJobId(), workerID); err != nil {
+		return toStatusError(err)
+	}
+
+	log.Printf("job started: job=%s worker=%s", started.GetJobId(), workerID)
+	return nil
+}
+
+func (s *workerServer) handleJobProgress(
+	workerID string,
+	progress *pb.JobProgress,
+) error {
+	if _, err := s.jobs.UpdateProgress(
+		progress.GetJobId(), workerID, progress.GetPercent(),
+	); err != nil {
+		return toStatusError(err)
+	}
+
+	log.Printf(
+		"job progress: job=%s worker=%s percent=%d",
+		progress.GetJobId(), workerID, progress.GetPercent(),
+	)
+	return nil
+}
+
+func (s *workerServer) handleJobResult(
+	workerID string,
+	result *pb.JobResult,
+) error {
+	switch outcome := result.GetOutcome().(type) {
+	case *pb.JobResult_Result:
+		if _, err := s.jobs.Complete(
+			result.GetJobId(), workerID, outcome.Result,
+		); err != nil {
+			return toStatusError(err)
+		}
+	case *pb.JobResult_Error:
+		if _, err := s.jobs.Fail(
+			result.GetJobId(), workerID, outcome.Error,
+		); err != nil {
+			return toStatusError(err)
+		}
+	case nil:
+		return status.Error(
+			codes.InvalidArgument, "job_result outcome is required",
+		)
+	default:
+		return status.Error(
+			codes.InvalidArgument, "unsupported job_result outcome",
+		)
+	}
+
+	log.Printf("job result: job=%s worker=%s", result.GetJobId(), workerID)
+	return nil
+}
+
 func (s *workerServer) Connect(stream pb.WorkerService_ConnectServer) error {
 	log.Println("Worker stream opened")
 	defer log.Println("Worker stream closed")
 
+	var streamWorkerID string
+
 	for {
 		msg, err := stream.Recv()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
 
-		heartbeat := msg.GetHeartbeat()
+		workerID := strings.TrimSpace(msg.GetWorkerId())
+		if workerID == "" {
+			return status.Error(codes.InvalidArgument, "worker_id is required")
+		}
 
-		if heartbeat == nil {
+		if streamWorkerID == "" {
+			streamWorkerID = workerID
+		}
+
+		if streamWorkerID != workerID {
+			return status.Error(codes.PermissionDenied, "worker identity cannot change during stream")
+		}
+
+		switch payload := msg.GetPayload().(type) {
+		case *pb.WorkerMessage_Heartbeat:
+			heartbeat := payload.Heartbeat
+			if heartbeat.GetWorkerId() != workerID {
+				return status.Error(
+					codes.InvalidArgument, "worker identity mismatch",
+				)
+			}
+
+			response, err := s.Heartbeat(stream.Context(), heartbeat)
+			if err != nil {
+				return err
+			}
+
+			if err := stream.Send(&pb.CoordinatorMessage{
+				Payload: &pb.CoordinatorMessage_HeartbeatAck{
+					HeartbeatAck: response,
+				},
+			}); err != nil {
+				return err
+			}
+
+			if err := s.dispatchJob(stream, workerID); err != nil {
+				return err
+			}
+
+		case *pb.WorkerMessage_JobStarted:
+			if err := s.handleJobStarted(workerID, payload.JobStarted); err != nil {
+				return err
+			}
+
+		case *pb.WorkerMessage_JobProgress:
+			if err := s.handleJobProgress(workerID, payload.JobProgress); err != nil {
+				return err
+			}
+
+		case *pb.WorkerMessage_JobResult:
+			if err := s.handleJobResult(workerID, payload.JobResult); err != nil {
+				return err
+			}
+
+		default:
 			return status.Error(codes.InvalidArgument, "unsupported message")
-		}
-		if msg.GetWorkerId() != heartbeat.GetWorkerId() {
-			return status.Error(codes.InvalidArgument, "worker identity mismatch")
-		}
-
-		response, err := s.Heartbeat(stream.Context(), heartbeat)
-		if err != nil {
-			return err
-		}
-
-		err = stream.Send(&pb.CoordinatorMessage{
-			Payload: &pb.CoordinatorMessage_HeartbeatAck{
-				HeartbeatAck: response,
-			},
-		})
-
-		if err != nil {
-			return err
-		}
-		if err := s.dispatchJob(stream, heartbeat.GetWorkerId()); err != nil {
-			return err
 		}
 	}
 }
@@ -305,6 +425,7 @@ func main() {
 	pb.RegisterWorkerServiceServer(server, &workerServer{
 		registry:  registry,
 		scheduler: jobScheduler,
+		jobs:      jobStore,
 	})
 
 	log.Println("Worker server is running on 127.0.0.1:50051")

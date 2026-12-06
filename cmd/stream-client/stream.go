@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/errgroup"
 
 	pb "github.com/whoAngeel/worker/gen/worker/v1"
+	"github.com/whoAngeel/worker/internal/executor"
 )
 
 func heartbeatLoop(
@@ -18,6 +20,7 @@ func heartbeatLoop(
 	req *pb.RegisterWorkerRequest,
 	interval time.Duration,
 	outbound chan *pb.WorkerMessage,
+	busy *atomic.Bool,
 ) error {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -28,12 +31,17 @@ func heartbeatLoop(
 			return ctx.Err()
 
 		case <-ticker.C:
+			state := pb.WorkerState_WORKER_STATE_IDLE
+			if busy.Load() {
+				state = pb.WorkerState_WORKER_STATE_BUSY
+			}
+
 			msg := &pb.WorkerMessage{
 				WorkerId: req.GetWorkerId(),
 				Payload: &pb.WorkerMessage_Heartbeat{
 					Heartbeat: &pb.HeartbeatRequest{
 						WorkerId: req.GetWorkerId(),
-						State:    req.GetState(),
+						State:    state,
 					},
 				},
 			}
@@ -70,8 +78,11 @@ func sendLoop(
 }
 
 func receiveLoop(
+	ctx context.Context,
 	stream pb.WorkerService_ConnectClient,
 	activity chan<- struct{},
+	tasks chan executor.Task,
+	busy *atomic.Bool,
 ) error {
 
 	for {
@@ -99,6 +110,23 @@ func receiveLoop(
 
 		case *pb.CoordinatorMessage_JobAssignment:
 			assignment := payload.JobAssignment
+
+			if !busy.CompareAndSwap(false, true) {
+				return errors.New("received assignment while worker is busy")
+			}
+
+			task := executor.Task{
+				ID:    assignment.GetJobId(),
+				Type:  assignment.GetJobType(),
+				Input: assignment.GetInput(),
+			}
+			select {
+			case tasks <- task:
+				log.Printf("job accepted: %s", task.ID)
+			case <-ctx.Done():
+				busy.Store(false)
+				return ctx.Err()
+			}
 			log.Printf("job received: id:%s type=%s input=%s",
 				assignment.GetJobId(),
 				assignment.GetJobType(),
@@ -110,6 +138,19 @@ func receiveLoop(
 				payload,
 			)
 		}
+	}
+}
+
+func publish(
+	ctx context.Context,
+	outbound chan<- *pb.WorkerMessage,
+	msg *pb.WorkerMessage,
+) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case outbound <- msg:
+		return nil
 	}
 }
 
@@ -133,9 +174,14 @@ func runStream(
 	outbound := make(chan *pb.WorkerMessage, 8)
 	activity := make(chan struct{}, 1)
 
+	tasks := make(chan executor.Task, 1)
+	exec := executor.New()
+
+	var busy atomic.Bool
+
 	g.Go(func() error {
 		return heartbeatLoop(
-			streamCtx, req, interval, outbound,
+			streamCtx, req, interval, outbound, &busy,
 		)
 	})
 
@@ -144,11 +190,15 @@ func runStream(
 	})
 
 	g.Go(func() error {
-		return receiveLoop(stream, activity)
+		return receiveLoop(streamCtx, stream, activity, tasks, &busy)
 	})
 
 	g.Go(func() error {
 		return watchdogLoop(streamCtx, activity, 3*interval)
+	})
+
+	g.Go(func() error {
+		return executorLoop(streamCtx, exec, req.GetWorkerId(), tasks, outbound, &busy)
 	})
 
 	return g.Wait()

@@ -14,6 +14,8 @@ service WorkerService {
   rpc GetWorker(GetWorkerRequest) returns (GetWorkerResponse);
 
   rpc Connect(stream WorkerMessage) returns (stream CoordinatorMessage);
+
+
 }
 
 message PingRequest {
