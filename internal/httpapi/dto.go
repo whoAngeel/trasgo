@@ -10,7 +10,7 @@ import (
 
 type CreateJobRequest struct {
 	Type  string `json:"type" binding:"required"`
-	Input string `json:"required,max=4096"`
+	Input string `json:"input" binding:"required,max=4096"`
 }
 
 type JobResponse struct {
