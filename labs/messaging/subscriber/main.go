@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"flag"
 	"log"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -12,6 +14,31 @@ import (
 )
 
 func main() {
+	subject := flag.String(
+		"subject",
+		"jobs.>",
+		"NATS subject to subscribe to",
+	)
+	name := flag.String(
+		"name",
+		"worker",
+		"consumer name used in logs",
+	)
+	queue := flag.String(
+		"queue",
+		"",
+		"queue group; empty uses Subscribe()",
+	)
+
+	flag.Parse()
+
+	if *subject == "" {
+		log.Fatal("-subject must not be empty")
+	}
+	if *name == "" {
+		log.Fatal("-name must not be empty")
+	}
+
 	ctx, stop := signal.NotifyContext(
 		context.Background(),
 		os.Interrupt,
@@ -23,8 +50,9 @@ func main() {
 
 	nc, err := nats.Connect(
 		nats.DefaultURL,
-		nats.Name("lab-subscriber"),
+		nats.Name("lab-subscriber-"+*name),
 		nats.Timeout(3*time.Second),
+		nats.DrainTimeout(5*time.Second),
 		nats.ClosedHandler(func(_ *nats.Conn) {
 			close(closed)
 		}),
@@ -34,19 +62,25 @@ func main() {
 	}
 	defer nc.Close()
 
+	var received atomic.Uint64
+
 	handler := func(msg *nats.Msg) {
+		n := received.Add(1)
+
 		log.Printf(
-			"Received subject=%s, payload=%s",
+			"[%s] Received #%d subject=%s payload=%s",
+			*name,
+			n,
 			msg.Subject,
 			string(msg.Data),
 		)
 	}
 
-	_, err = nc.QueueSubscribe(
-		"jobs.>",
-		"gpu-worker",
-		handler,
-	)
+	if *queue == "" {
+		_, err = nc.Subscribe(*subject, handler)
+	} else {
+		_, err = nc.QueueSubscribe(*subject, *queue, handler)
+	}
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -55,15 +89,37 @@ func main() {
 		log.Fatal(err)
 	}
 
-	log.Println("subscribed to jobs.>")
+	if *queue == "" {
+		log.Printf(
+			"Subscribed name=%s subject=%s mode=subscribe",
+			*name,
+			*subject,
+		)
+	} else {
+		log.Printf(
+			"Subscribed name=%s subject=%s queue=%s mode=queue",
+			*name,
+			*subject,
+			*queue,
+		)
+	}
 
 	<-ctx.Done()
 
-	log.Println("Draining subscriber")
+	log.Printf(
+		"Draining subscriber name=%s received=%d",
+		*name,
+		received.Load(),
+	)
 
 	if err := nc.Drain(); err != nil {
 		log.Printf("Drain failed: %v", err)
+		return
 	}
 
 	<-closed
+
+	log.Printf("Subscriber stopped. Total received=%d",
+		received.Load(),
+	)
 }
