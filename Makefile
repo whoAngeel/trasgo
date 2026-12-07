@@ -1,4 +1,4 @@
-.PHONY: proto server client build stream-client
+.PHONY: proto server client build stream-client nats-up nats-down nats-logs publisher subscriber
 
 proto:
 	protoc -I proto \
@@ -19,3 +19,18 @@ build:
 
 stream-client:
 	go run ./cmd/stream-client
+
+nats-up:
+	docker compose -f labs/messaging/compose.yaml up -d
+
+nats-down:
+	docker compose -f labs/messaging/compose.yaml down
+
+nats-logs:
+	docker compose -f labs/messaging/compose.yaml logs -f
+
+publisher:
+	go run ./labs/messaging/publisher
+
+subscriber:
+	go run ./labs/messaging/subscriber
