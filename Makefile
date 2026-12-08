@@ -1,4 +1,4 @@
-.PHONY: proto server client build stream-client nats-up nats-down nats-logs publisher subscriber
+.PHONY: proto server client build stream-client nats-up nats-down nats-logs publisher subscriber js-setup js-publisher js-consumer
 
 proto:
 	protoc -I proto \
@@ -34,3 +34,12 @@ publisher:
 
 subscriber:
 	go run ./labs/messaging/subscriber
+
+js-setup:
+	go run ./labs/messaging/jetstream/setup
+
+js-publisher:
+	go run ./labs/messaging/jetstream/publisher
+
+js-consumer:
+	go run ./labs/messaging/jetstream/consumer
