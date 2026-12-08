@@ -3,6 +3,7 @@ package job
 import (
 	"cmp"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -54,28 +55,82 @@ func (s *Store) Assign(
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	return s.assignLocked(id, workerID)
+}
+
+// Acquire reserva atómicamente un job pendiente para workerID.
+//
+// La comprobación del estado y la reserva ocurren bajo el mismo lock, por lo
+// que dos workers no pueden adquirir el mismo job. El Store también garantiza
+// que workerID no tenga ya otro job activo.
+//
+// Errores de dominio:
+//   - ErrNotFound: el job no existe.
+//   - ErrJobTerminal: el job ya está completed, failed o canceled.
+//   - ErrJobNotPending: el job está assigned o running.
+//   - ErrWorkerBusy: el worker ya tiene otro job activo.
+//   - ErrInvalidWorkerID: el workerID está vacío o solo tiene espacios.
+func (s *Store) Acquire(
+	jobID string,
+	workerID string,
+) (Job, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	j, exists := s.jobs[jobID]
+	if !exists {
+		return Job{}, ErrNotFound
+	}
+
+	if strings.TrimSpace(workerID) == "" {
+		return Job{}, ErrInvalidWorkerID
+	}
+
+	switch {
+	case j.State == StatePending:
+		// Reservable.
+	case j.State.IsTerminal():
+		return Job{}, ErrJobTerminal
+	case j.State == StateAssigned || j.State == StateRunning:
+		return Job{}, ErrJobNotPending
+	default:
+		return Job{}, ErrInvalidState
+	}
+
+	if s.workerHasActiveJobLocked(workerID) {
+		return Job{}, ErrWorkerBusy
+	}
+
+	j.State = StateAssigned
+	j.WorkerID = workerID
+	j.UpdatedAt = time.Now()
+
+	s.jobs[jobID] = j
+
+	return j, nil
+}
+
+// assignLocked debe llamarse con s.mu ya adquirido.
+func (s *Store) assignLocked(
+	id string,
+	workerID string,
+) (Job, error) {
 	j, exists := s.jobs[id]
 
 	if !exists {
 		return Job{}, ErrNotFound
 	}
 
-	if workerID == "" {
-		return Job{}, ErrInvalidJob
+	if strings.TrimSpace(workerID) == "" {
+		return Job{}, ErrInvalidWorkerID
 	}
 
 	if !j.State.CanTransitionTo(StateAssigned) {
 		return Job{}, ErrInvalidTransition
 	}
 
-	for _, existing := range s.jobs {
-		if existing.WorkerID != workerID {
-			continue
-		}
-
-		if existing.State == StateAssigned || existing.State == StateRunning {
-			return Job{}, ErrWorkerBusy
-		}
+	if s.workerHasActiveJobLocked(workerID) {
+		return Job{}, ErrWorkerBusy
 	}
 
 	j.State = StateAssigned
@@ -85,6 +140,22 @@ func (s *Store) Assign(
 	s.jobs[id] = j
 
 	return j, nil
+}
+
+// workerHasActiveJobLocked debe llamarse con s.mu ya adquirido.
+func (s *Store) workerHasActiveJobLocked(workerID string) bool {
+	for _, existing := range s.jobs {
+		if existing.WorkerID != workerID {
+			continue
+		}
+
+		if existing.State == StateAssigned ||
+			existing.State == StateRunning {
+			return true
+		}
+	}
+
+	return false
 }
 
 func (s *Store) Start(id, workerID string) (Job, error) {
@@ -126,8 +197,8 @@ func (s *Store) Complete(id, workerID, result string) (Job, error) {
 		return Job{}, ErrNotFound
 	}
 
-	if workerID == "" {
-		return Job{}, ErrInvalidJob
+	if strings.TrimSpace(workerID) == "" {
+		return Job{}, ErrInvalidWorkerID
 	}
 
 	if !j.State.CanTransitionTo(StateCompleted) {
@@ -161,8 +232,8 @@ func (s *Store) Fail(id, workerID, reason string) (Job, error) {
 		return Job{}, ErrNotFound
 	}
 
-	if workerID == "" {
-		return Job{}, ErrInvalidJob
+	if strings.TrimSpace(workerID) == "" {
+		return Job{}, ErrInvalidWorkerID
 	}
 
 	if !j.State.CanTransitionTo(StateFailed) {
@@ -195,8 +266,8 @@ func (s *Store) Release(id, workerID string) (Job, error) {
 		return Job{}, ErrNotFound
 	}
 
-	if workerID == "" {
-		return Job{}, ErrInvalidJob
+	if strings.TrimSpace(workerID) == "" {
+		return Job{}, ErrInvalidWorkerID
 	}
 
 	if j.WorkerID != workerID {
@@ -232,8 +303,8 @@ func (s *Store) UpdateProgress(
 	if j.State != StateRunning {
 		return Job{}, ErrInvalidTransition
 	}
-	if workerID == "" {
-		return Job{}, ErrInvalidJob
+	if strings.TrimSpace(workerID) == "" {
+		return Job{}, ErrInvalidWorkerID
 	}
 	if j.WorkerID != workerID {
 		return Job{}, ErrWorkerMismatch

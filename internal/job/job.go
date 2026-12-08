@@ -53,9 +53,20 @@ var (
 
 	ErrInvalidJob = errors.New("invalid job")
 
+	// ErrInvalidWorkerID indica que el identificador del worker está vacío
+	// o contiene solo espacios.
+	ErrInvalidWorkerID = errors.New("invalid worker ID")
+
 	ErrWorkerMismatch = errors.New("worker mismatch")
 
 	ErrWorkerBusy = errors.New("worker already has an active job")
+
+	// ErrJobNotPending indica que el job ya está reservado o en ejecución;
+	// el coordinador puede reintentar más tarde.
+	ErrJobNotPending = errors.New("job is not pending")
+
+	// ErrJobTerminal indica que el job ya terminó y no puede adquirirse.
+	ErrJobTerminal = errors.New("job is already terminal")
 
 	ErrInvalidProgress = errors.New("invalid job progress")
 
