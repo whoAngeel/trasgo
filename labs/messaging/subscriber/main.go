@@ -104,7 +104,18 @@ func main() {
 		)
 	}
 
-	<-ctx.Done()
+	select {
+	case <-ctx.Done():
+		log.Printf("Shutdown requested name=%s", *name)
+
+	case <-closed:
+		log.Printf(
+			"NATS connection permanently closed name=%s last_error=%v",
+			*name,
+			nc.LastError(),
+		)
+		return
+	}
 
 	log.Printf(
 		"Draining subscriber name=%s received=%d",
@@ -114,12 +125,12 @@ func main() {
 
 	if err := nc.Drain(); err != nil {
 		log.Printf("Drain failed: %v", err)
-		return
 	}
 
 	<-closed
 
-	log.Printf("Subscriber stopped. Total received=%d",
+	log.Printf(
+		"Subscriber stopped. Total received=%d",
 		received.Load(),
 	)
 }
