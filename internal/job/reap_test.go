@@ -324,6 +324,39 @@ func TestReapLegacyJob(t *testing.T) {
 	}
 }
 
+func TestReapLeaseWithTokenButNoExpiration(t *testing.T) {
+	base := time.Date(2026, 4, 8, 0, 0, 0, 0, time.UTC)
+	current := base
+
+	store := NewStore()
+	store.now = func() time.Time {
+		return current
+	}
+
+	j := mustCreate(t, store, mustNewJob(t))
+	mustAcquire(t, store, j.ID, "desktop-01")
+	attachLease(t, store, j.ID, 1, time.Time{})
+
+	reaped := store.ReapExpiredLeases(3)
+	if len(reaped) != 1 {
+		t.Fatalf("len(reaped) = %d, want 1", len(reaped))
+	}
+
+	got := reaped[0]
+	if got.State != StatePending {
+		t.Errorf("State = %q, want %q", got.State, StatePending)
+	}
+	if got.Attempt != 1 {
+		t.Errorf("Attempt = %d, want 1", got.Attempt)
+	}
+	if got.LeaseToken != "" {
+		t.Errorf("LeaseToken = %q, want vacío", got.LeaseToken)
+	}
+	if !got.LeaseExpiresAt.IsZero() {
+		t.Errorf("LeaseExpiresAt = %v, want zero", got.LeaseExpiresAt)
+	}
+}
+
 func TestReapExpiredLeasesZeroMaxAttempts(t *testing.T) {
 	base := time.Date(2026, 4, 5, 0, 0, 0, 0, time.UTC)
 	current := base

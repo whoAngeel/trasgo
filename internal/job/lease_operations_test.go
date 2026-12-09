@@ -402,6 +402,16 @@ func TestReacquireExpiredJob(t *testing.T) {
 			wantExpiry,
 		)
 	}
+
+	_, err = store.RenewLease(
+		first.ID,
+		"desktop-01",
+		firstToken,
+		30*time.Second,
+	)
+	if !errors.Is(err, ErrLeaseMismatch) {
+		t.Fatalf("expected ErrLeaseMismatch, got %v", err)
+	}
 }
 
 func TestConcurrentAcquireWithLease(t *testing.T) {

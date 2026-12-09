@@ -478,7 +478,6 @@ func (s *Store) ReapExpiredLeases(
 	}
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	now := s.now()
 	reaped := make([]Job, 0)
@@ -495,7 +494,9 @@ func (s *Store) ReapExpiredLeases(
 			continue
 		}
 
-		if j.LeaseExpiresAt.IsZero() || now.Before(j.LeaseExpiresAt) {
+		// Un token con LeaseExpiresAt vacío viola la invariante del
+		// lease: se trata como expirado para no dejarlo huérfano.
+		if now.Before(j.LeaseExpiresAt) {
 			continue
 		}
 
@@ -517,6 +518,8 @@ func (s *Store) ReapExpiredLeases(
 		s.jobs[id] = j
 		reaped = append(reaped, j)
 	}
+
+	s.mu.Unlock()
 
 	sortJobs(reaped)
 
