@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 type Store struct {
@@ -79,6 +81,64 @@ func (s *Store) Acquire(
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	j, err := s.acquireLocked(jobID, workerID)
+	if err != nil {
+		return Job{}, err
+	}
+
+	j.State = StateAssigned
+	j.WorkerID = workerID
+	j.UpdatedAt = s.now()
+
+	s.jobs[jobID] = j
+
+	return j, nil
+}
+
+// AcquireWithLease reserva un job pendiente y emite un lease.
+//
+// Incrementa Attempt y establece LeaseToken y LeaseExpiresAt. Comparte con
+// Acquire las validaciones de existencia, worker, estado y exclusividad del
+// worker, todas dentro del mismo lock.
+//
+// Errores de dominio: los mismos que Acquire, más ErrInvalidLeaseTTL.
+func (s *Store) AcquireWithLease(
+	jobID string,
+	workerID string,
+	ttl time.Duration,
+) (Job, error) {
+	if ttl <= 0 {
+		return Job{}, ErrInvalidLeaseTTL
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	j, err := s.acquireLocked(jobID, workerID)
+	if err != nil {
+		return Job{}, err
+	}
+
+	now := s.now()
+
+	j.State = StateAssigned
+	j.WorkerID = workerID
+	j.Attempt++
+	j.LeaseToken = uuid.NewString()
+	j.LeaseExpiresAt = now.Add(ttl)
+	j.UpdatedAt = now
+
+	s.jobs[jobID] = j
+
+	return j, nil
+}
+
+// acquireLocked valida que el job pueda reservarse.
+// Debe llamarse con s.mu ya adquirido.
+func (s *Store) acquireLocked(
+	jobID string,
+	workerID string,
+) (Job, error) {
 	j, exists := s.jobs[jobID]
 	if !exists {
 		return Job{}, ErrNotFound
@@ -102,12 +162,6 @@ func (s *Store) Acquire(
 	if s.workerHasActiveJobLocked(workerID) {
 		return Job{}, ErrWorkerBusy
 	}
-
-	j.State = StateAssigned
-	j.WorkerID = workerID
-	j.UpdatedAt = s.now()
-
-	s.jobs[jobID] = j
 
 	return j, nil
 }
@@ -374,7 +428,7 @@ func (s *Store) RenewLease(
 	token string,
 	ttl time.Duration,
 ) (Job, error) {
-	if ttl == 0 {
+	if ttl <= 0 {
 		return Job{}, ErrInvalidLeaseTTL
 	}
 	s.mu.Lock()
@@ -405,8 +459,66 @@ func (s *Store) RenewLease(
 	return j, nil
 }
 
+const leaseExhaustedError = "lease expired: maximum attempts reached"
+
+// ReapExpiredLeases recupera los jobs activos cuyo lease expiró.
+//
+// Solo considera jobs en estado Assigned o Running con LeaseExpiresAt
+// establecido y vencido. Los jobs que agotaron maxAttempts pasan a Failed;
+// el resto vuelve a Pending. Devuelve los jobs modificados para que el
+// llamador pueda registrar eventos fuera del lock.
+//
+// maxAttempts debe ser mayor que cero. Si es cero, no se modifica ningún job;
+// la configuración del reaper es responsable de validarlo.
 func (s *Store) ReapExpiredLeases(
 	maxAttempts uint64,
 ) []Job {
+	if maxAttempts == 0 {
+		return nil
+	}
 
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := s.now()
+	reaped := make([]Job, 0)
+
+	for id, j := range s.jobs {
+		if j.State != StateAssigned && j.State != StateRunning {
+			continue
+		}
+
+		// Compatibilidad temporal: los jobs asignados por el scheduler
+		// antiguo no tienen lease. Sin token no hay autorización vigente
+		// que podamos considerar expirada.
+		if j.LeaseToken == "" {
+			continue
+		}
+
+		if j.LeaseExpiresAt.IsZero() || now.Before(j.LeaseExpiresAt) {
+			continue
+		}
+
+		j.WorkerID = ""
+		j.LeaseToken = ""
+		j.LeaseExpiresAt = time.Time{}
+		j.UpdatedAt = now
+
+		if j.Attempt >= maxAttempts {
+			j.State = StateFailed
+			j.FinishedAt = now
+			j.Error = leaseExhaustedError
+		} else {
+			j.State = StatePending
+			j.Progress = 0
+			j.StartedAt = time.Time{}
+		}
+
+		s.jobs[id] = j
+		reaped = append(reaped, j)
+	}
+
+	sortJobs(reaped)
+
+	return reaped
 }
