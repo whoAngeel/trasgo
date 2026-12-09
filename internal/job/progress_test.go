@@ -3,6 +3,7 @@ package job
 import (
 	"errors"
 	"testing"
+	"time"
 )
 
 func mustRunningJob(t *testing.T, store *Store, workerID string) Job {
@@ -18,13 +19,17 @@ func mustRunningJob(t *testing.T, store *Store, workerID string) Job {
 func TestUpdateProgress(t *testing.T) {
 	const workerID = "desktop-01"
 
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	current := base
+
 	store := NewStore()
+	store.now = func() time.Time {
+		return current
+	}
+
 	j := mustRunningJob(t, store, workerID)
 
-	before, err := store.Get(j.ID)
-	if err != nil {
-		t.Fatalf("Get() error = %v", err)
-	}
+	current = current.Add(31 * time.Second)
 
 	updated, err := store.UpdateProgress(j.ID, workerID, 42)
 	if err != nil {
@@ -33,8 +38,12 @@ func TestUpdateProgress(t *testing.T) {
 	if updated.Progress != 42 {
 		t.Errorf("Progress = %d, want 42", updated.Progress)
 	}
-	if !updated.UpdatedAt.After(before.UpdatedAt) {
-		t.Errorf("UpdatedAt no avanzó: antes %v, después %v", before.UpdatedAt, updated.UpdatedAt)
+	if !updated.UpdatedAt.Equal(current) {
+		t.Errorf(
+			"UpdatedAt = %v, want %v",
+			updated.UpdatedAt,
+			current,
+		)
 	}
 
 	stored, err := store.Get(j.ID)

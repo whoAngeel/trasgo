@@ -11,11 +11,13 @@ import (
 type Store struct {
 	mu   sync.RWMutex
 	jobs map[string]Job
+	now  func() time.Time
 }
 
 func NewStore() *Store {
 	return &Store{
 		jobs: make(map[string]Job),
+		now:  time.Now,
 	}
 }
 
@@ -103,7 +105,7 @@ func (s *Store) Acquire(
 
 	j.State = StateAssigned
 	j.WorkerID = workerID
-	j.UpdatedAt = time.Now()
+	j.UpdatedAt = s.now()
 
 	s.jobs[jobID] = j
 
@@ -135,7 +137,7 @@ func (s *Store) assignLocked(
 
 	j.State = StateAssigned
 	j.WorkerID = workerID
-	j.UpdatedAt = time.Now()
+	j.UpdatedAt = s.now()
 
 	s.jobs[id] = j
 
@@ -176,7 +178,7 @@ func (s *Store) Start(id, workerID string) (Job, error) {
 		return Job{}, ErrInvalidTransition
 	}
 
-	now := time.Now()
+	now := s.now()
 
 	j.State = StateRunning
 	j.StartedAt = now
@@ -209,7 +211,7 @@ func (s *Store) Complete(id, workerID, result string) (Job, error) {
 		return Job{}, ErrWorkerMismatch
 	}
 
-	now := time.Now()
+	now := s.now()
 
 	j.State = StateCompleted
 	j.Result = result
@@ -244,7 +246,7 @@ func (s *Store) Fail(id, workerID, reason string) (Job, error) {
 		return Job{}, ErrWorkerMismatch
 	}
 
-	now := time.Now()
+	now := s.now()
 
 	j.State = StateFailed
 	j.Error = reason
@@ -280,7 +282,7 @@ func (s *Store) Release(id, workerID string) (Job, error) {
 
 	j.State = StatePending
 	j.WorkerID = ""
-	j.UpdatedAt = time.Now()
+	j.UpdatedAt = s.now()
 
 	s.jobs[id] = j
 	return j, nil
@@ -314,7 +316,7 @@ func (s *Store) UpdateProgress(
 		return Job{}, ErrInvalidProgress
 	}
 
-	j.UpdatedAt = time.Now()
+	j.UpdatedAt = s.now()
 	j.Progress = percent
 
 	s.jobs[id] = j
@@ -364,4 +366,47 @@ func (s *Store) ListPending() []Job {
 	sortJobs(pending)
 
 	return pending
+}
+
+func (s *Store) RenewLease(
+	jobID string,
+	workerID string,
+	token string,
+	ttl time.Duration,
+) (Job, error) {
+	if ttl == 0 {
+		return Job{}, ErrInvalidLeaseTTL
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	j, exists := s.jobs[jobID]
+	if !exists {
+		return Job{}, ErrNotFound
+	}
+
+	if j.State != StateAssigned && j.State != StateRunning {
+		return Job{}, ErrInvalidTransition
+	}
+
+	now := s.now()
+
+	if err := validateLease(
+		j, workerID, token, now,
+	); err != nil {
+		return Job{}, err
+	}
+
+	j.LeaseExpiresAt = now.Add(ttl)
+	j.UpdatedAt = now
+
+	s.jobs[jobID] = j
+
+	return j, nil
+}
+
+func (s *Store) ReapExpiredLeases(
+	maxAttempts uint64,
+) []Job {
+
 }

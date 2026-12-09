@@ -42,6 +42,10 @@ type Job struct {
 	UpdatedAt  time.Time
 	StartedAt  time.Time
 	FinishedAt time.Time
+
+	Attempt        uint64
+	LeaseToken     string
+	LeaseExpiresAt time.Time
 }
 
 var (
@@ -71,6 +75,12 @@ var (
 	ErrInvalidProgress = errors.New("invalid job progress")
 
 	ErrInvalidState = errors.New("invalid job state")
+
+	ErrLeaseExpired = errors.New("job lease expired")
+
+	ErrLeaseMismatch = errors.New("job lease does not match")
+
+	ErrInvalidLeaseTTL = errors.New("invalid lease TTL")
 )
 
 func (s State) IsTerminal() bool {
