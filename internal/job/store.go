@@ -267,6 +267,10 @@ func (s *Store) Start(id, workerID string) (Job, error) {
 		return Job{}, ErrNotFound
 	}
 
+	if j.LeaseToken != "" {
+		return Job{}, ErrLeaseRequired
+	}
+
 	if j.WorkerID != workerID {
 		return Job{}, ErrWorkerMismatch
 	}
@@ -294,6 +298,10 @@ func (s *Store) Complete(id, workerID, result string) (Job, error) {
 
 	if !exists {
 		return Job{}, ErrNotFound
+	}
+
+	if j.LeaseToken != "" {
+		return Job{}, ErrLeaseRequired
 	}
 
 	if strings.TrimSpace(workerID) == "" {
@@ -331,6 +339,10 @@ func (s *Store) Fail(id, workerID, reason string) (Job, error) {
 		return Job{}, ErrNotFound
 	}
 
+	if j.LeaseToken != "" {
+		return Job{}, ErrLeaseRequired
+	}
+
 	if strings.TrimSpace(workerID) == "" {
 		return Job{}, ErrInvalidWorkerID
 	}
@@ -365,6 +377,10 @@ func (s *Store) Release(id, workerID string) (Job, error) {
 		return Job{}, ErrNotFound
 	}
 
+	if j.LeaseToken != "" {
+		return Job{}, ErrLeaseRequired
+	}
+
 	if strings.TrimSpace(workerID) == "" {
 		return Job{}, ErrInvalidWorkerID
 	}
@@ -397,6 +413,10 @@ func (s *Store) UpdateProgress(
 
 	if !exists {
 		return Job{}, ErrNotFound
+	}
+
+	if j.LeaseToken != "" {
+		return Job{}, ErrLeaseRequired
 	}
 
 	if j.State != StateRunning {
@@ -488,7 +508,7 @@ func (s *Store) RenewLease(
 
 	now := s.now()
 
-	if err := validateLease(
+	if err := validateLeaseToken(
 		j, workerID, token, now,
 	); err != nil {
 		return Job{}, err

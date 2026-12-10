@@ -34,6 +34,14 @@ func mustAcquireLeasedJob(
 	return acquired
 }
 
+func leaseRef(j Job) LeaseRef {
+	return LeaseRef{
+		WorkerID: j.WorkerID,
+		Attempt:  j.Attempt,
+		Token:    j.LeaseToken,
+	}
+}
+
 func mustStartLeasedJob(
 	t *testing.T,
 	store *Store,
@@ -44,9 +52,12 @@ func mustStartLeasedJob(
 
 	acquired := mustAcquireLeasedJob(t, store, workerID, ttl)
 
-	started, err := store.Start(acquired.ID, workerID)
+	started, err := store.StartWithLease(
+		acquired.ID,
+		leaseRef(acquired),
+	)
 	if err != nil {
-		t.Fatalf("Start() error: %v", err)
+		t.Fatalf("StartWithLease() error: %v", err)
 	}
 
 	return started
@@ -610,9 +621,12 @@ func TestAcquireWithLeaseSameRequestRunning(t *testing.T) {
 		t.Fatalf("AcquireWithLease() error: %v", err)
 	}
 
-	running, err := store.Start(j.ID, "desktop-01")
+	running, err := store.StartWithLease(
+		j.ID,
+		leaseRef(first),
+	)
 	if err != nil {
-		t.Fatalf("Start() error: %v", err)
+		t.Fatalf("StartWithLease() error: %v", err)
 	}
 
 	current = base.Add(10 * time.Second)
@@ -726,28 +740,32 @@ func TestAcquireWithLeaseTerminalJob(t *testing.T) {
 
 	j := mustCreate(t, store, mustNewJob(t))
 
-	if _, err := store.AcquireWithLease(
+	acquired, err := store.AcquireWithLease(
 		j.ID,
 		"desktop-01",
 		"req-1",
 		30*time.Second,
-	); err != nil {
+	)
+	if err != nil {
 		t.Fatalf("AcquireWithLease() error: %v", err)
 	}
 
-	if _, err := store.Start(j.ID, "desktop-01"); err != nil {
-		t.Fatalf("Start() error: %v", err)
+	if _, err := store.StartWithLease(
+		j.ID,
+		leaseRef(acquired),
+	); err != nil {
+		t.Fatalf("StartWithLease() error: %v", err)
 	}
 
-	if _, err := store.Complete(
+	if _, err := store.CompleteWithLease(
 		j.ID,
-		"desktop-01",
+		leaseRef(acquired),
 		"done",
 	); err != nil {
-		t.Fatalf("Complete() error: %v", err)
+		t.Fatalf("CompleteWithLease() error: %v", err)
 	}
 
-	_, err := store.AcquireWithLease(
+	_, err = store.AcquireWithLease(
 		j.ID,
 		"desktop-01",
 		"req-1",

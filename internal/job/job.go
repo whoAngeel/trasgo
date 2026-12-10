@@ -85,6 +85,10 @@ var (
 
 	ErrLeaseMismatch = errors.New("job lease does not match")
 
+	// ErrLeaseRequired indica que la operación debe realizarse con la
+	// variante protegida por lease.
+	ErrLeaseRequired = errors.New("lease required for this operation")
+
 	ErrInvalidLeaseTTL = errors.New("invalid lease TTL")
 )
 
