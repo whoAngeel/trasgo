@@ -27,6 +27,14 @@ const (
 	TypeDetection  Type = "object_detection"
 )
 
+type CompletionReceipt struct {
+	WorkerID string
+	Attempt  uint64
+	Token    string
+	Outcome  State
+	Digest   string
+}
+
 type Job struct {
 	ID       string
 	Type     Type
@@ -47,6 +55,8 @@ type Job struct {
 	LeaseToken       string
 	LeaseExpiresAt   time.Time
 	AcquireRequestID string
+
+	Completion CompletionReceipt
 }
 
 var (
@@ -84,6 +94,12 @@ var (
 	ErrLeaseExpired = errors.New("job lease expired")
 
 	ErrLeaseMismatch = errors.New("job lease does not match")
+
+	ErrStaleAttempt = errors.New("stale completion attempt")
+
+	ErrCompletionConflict = errors.New(
+		"completion payload conflicts with recorded outcome",
+	)
 
 	// ErrLeaseRequired indica que la operación debe realizarse con la
 	// variante protegida por lease.

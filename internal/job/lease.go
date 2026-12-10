@@ -1,6 +1,10 @@
 package job
 
-import "time"
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"time"
+)
 
 type LeaseRef struct {
 	WorkerID string
@@ -50,6 +54,52 @@ func validateLeaseToken(
 
 	if !now.Before(j.LeaseExpiresAt) {
 		return ErrLeaseExpired
+	}
+
+	return nil
+}
+
+func payloadDigest(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
+}
+
+// validateCompletionReceipt comprueba una repetición contra el recibo
+// aceptado. Debe ejecutarse antes de validar el lease activo.
+func validateCompletionReceipt(
+	j Job,
+	ref LeaseRef,
+	outcome State,
+	digest string,
+) error {
+	receipt := j.Completion
+
+	if receipt.Outcome == "" {
+		return ErrCompletionConflict
+	}
+
+	if ref.Attempt < receipt.Attempt {
+		return ErrStaleAttempt
+	}
+
+	if ref.WorkerID != receipt.WorkerID {
+		return ErrWorkerMismatch
+	}
+
+	if ref.Attempt > receipt.Attempt {
+		return ErrCompletionConflict
+	}
+
+	if ref.Token == "" || ref.Token != receipt.Token {
+		return ErrLeaseMismatch
+	}
+
+	if j.State != receipt.Outcome || receipt.Outcome != outcome {
+		return ErrCompletionConflict
+	}
+
+	if receipt.Digest != digest {
+		return ErrCompletionConflict
 	}
 
 	return nil
@@ -130,12 +180,24 @@ func (s *Store) CompleteWithLease(
 	ref LeaseRef,
 	result string,
 ) (Job, error) {
+	digest := payloadDigest(result)
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	j, exists := s.jobs[jobID]
 	if !exists {
 		return Job{}, ErrNotFound
+	}
+
+	if j.State.IsTerminal() {
+		if err := validateCompletionReceipt(
+			j, ref, StateCompleted, digest,
+		); err != nil {
+			return Job{}, err
+		}
+
+		return j, nil
 	}
 
 	now := s.now()
@@ -150,9 +212,20 @@ func (s *Store) CompleteWithLease(
 
 	j.State = StateCompleted
 	j.Result = result
-	j.UpdatedAt = now
-	j.FinishedAt = now
 	j.Progress = 100
+	j.FinishedAt = now
+	j.UpdatedAt = now
+	j.Completion = CompletionReceipt{
+		WorkerID: ref.WorkerID,
+		Attempt:  ref.Attempt,
+		Token:    ref.Token,
+		Outcome:  StateCompleted,
+		Digest:   digest,
+	}
+
+	j.AcquireRequestID = ""
+	j.LeaseToken = ""
+	j.LeaseExpiresAt = time.Time{}
 
 	s.jobs[jobID] = j
 
@@ -164,12 +237,24 @@ func (s *Store) FailWithLease(
 	ref LeaseRef,
 	reason string,
 ) (Job, error) {
+	digest := payloadDigest(reason)
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	j, exists := s.jobs[jobID]
 	if !exists {
 		return Job{}, ErrNotFound
+	}
+
+	if j.State.IsTerminal() {
+		if err := validateCompletionReceipt(
+			j, ref, StateFailed, digest,
+		); err != nil {
+			return Job{}, err
+		}
+
+		return j, nil
 	}
 
 	now := s.now()
@@ -184,8 +269,19 @@ func (s *Store) FailWithLease(
 
 	j.State = StateFailed
 	j.Error = reason
-	j.UpdatedAt = now
 	j.FinishedAt = now
+	j.UpdatedAt = now
+	j.Completion = CompletionReceipt{
+		WorkerID: ref.WorkerID,
+		Attempt:  ref.Attempt,
+		Token:    ref.Token,
+		Outcome:  StateFailed,
+		Digest:   digest,
+	}
+
+	j.AcquireRequestID = ""
+	j.LeaseToken = ""
+	j.LeaseExpiresAt = time.Time{}
 
 	s.jobs[jobID] = j
 
