@@ -17,6 +17,10 @@ service WorkerService {
 
   rpc AcquireJob(AcquireJobRequest) returns (AcquireJobResponse);
 
+  rpc RenewLease(RenewLeaseRequest) returns (RenewLeaseResponse);
+
+  rpc CompleteJob(CompleteJobRequest) returns (CompleteJobResponse);
+
 }
 
 message PingRequest {
@@ -121,6 +125,7 @@ message JobResult{
 message AcquireJobRequest {
     string worker_id = 1;
     string job_id = 2;
+    string request_id = 3;
 }
 
 enum AcquireJobDecision {
@@ -133,4 +138,36 @@ enum AcquireJobDecision {
 message AcquireJobResponse {
   AcquireJobDecision decision = 1;
   JobAssignment assignment = 2;
+  JobLease lease = 3;
+}
+
+message LeaseRef{
+    string worker_id = 1;
+    uint64 attempt = 2;
+    string token = 3;
+}
+
+message JobLease{
+    LeaseRef ref = 1;
+    int64 expires_at_unix_ms = 2;
+    uint32 ttl_second = 3;
+}
+
+message RenewLeaseRequest {
+    string job_id = 1;
+    LeaseRef lease = 2;
+}
+
+message RenewLeaseResponse {
+    JobLease lease = 1;
+}
+
+message CompleteJobRequest {
+    string job_id = 1;
+    LeaseRef lease = 2;
+    string result = 3;
+}
+
+message CompleteJobResponse {
+    string job_id = 1;
 }
