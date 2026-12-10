@@ -3,12 +3,35 @@ package grpcapi
 import (
 	"errors"
 	"log"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	pb "github.com/whoAngeel/worker/gen/worker/v1"
 	"github.com/whoAngeel/worker/internal/job"
 )
+
+func toProtoLease(
+	j job.Job,
+	leaseTTL time.Duration,
+) *pb.JobLease {
+	remaining := time.Until(j.LeaseExpiresAt)
+	if remaining < 0 {
+		remaining = 0
+	}
+
+	return &pb.JobLease{
+		Ref: &pb.LeaseRef{
+			WorkerId: j.WorkerID,
+			Attempt:  j.Attempt,
+			Token:    j.LeaseToken,
+		},
+		ExpiresAtUnixMs: j.LeaseExpiresAt.UnixMilli(),
+		TtlSeconds:      uint32(leaseTTL / time.Second),
+		RemainingMs:     uint64(remaining.Milliseconds()),
+	}
+}
 
 // toStatusError mapea errores de dominio a estados gRPC para los handlers
 // que responden directamente con un error.

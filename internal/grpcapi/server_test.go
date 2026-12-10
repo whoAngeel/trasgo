@@ -131,8 +131,14 @@ func TestAcquireJobGranted(t *testing.T) {
 	if lease.GetRef().GetToken() == "" {
 		t.Error("Token vacío")
 	}
-	if lease.GetTtlSecond() != 30 {
-		t.Errorf("TtlSecond = %d, want 30", lease.GetTtlSecond())
+	if lease.GetTtlSeconds() != 30 {
+		t.Errorf("TtlSeconds = %d, want 30", lease.GetTtlSeconds())
+	}
+	if lease.GetRemainingMs() == 0 || lease.GetRemainingMs() > 30_000 {
+		t.Errorf(
+			"RemainingMs = %d, want within (0, 30000]",
+			lease.GetRemainingMs(),
+		)
 	}
 	if lease.GetExpiresAtUnixMs() <= 0 {
 		t.Errorf(
@@ -450,6 +456,65 @@ func TestAcquireJobNotFound(t *testing.T) {
 	)
 	if status.Code(err) != codes.NotFound {
 		t.Fatalf("code = %s, want %s", status.Code(err), codes.NotFound)
+	}
+}
+
+func TestToProtoLeaseRemainingBudget(t *testing.T) {
+	expires := time.Now().Add(10 * time.Second)
+
+	j := job.Job{
+		WorkerID:       "desktop-01",
+		Attempt:        2,
+		LeaseToken:     "lease-token",
+		LeaseExpiresAt: expires,
+	}
+
+	lease := toProtoLease(j, 30*time.Second)
+
+	if lease.GetRef().GetWorkerId() != "desktop-01" {
+		t.Errorf(
+			"WorkerId = %q, want %q",
+			lease.GetRef().GetWorkerId(),
+			"desktop-01",
+		)
+	}
+	if lease.GetRef().GetAttempt() != 2 {
+		t.Errorf("Attempt = %d, want 2", lease.GetRef().GetAttempt())
+	}
+	if lease.GetRef().GetToken() != "lease-token" {
+		t.Errorf(
+			"Token = %q, want %q",
+			lease.GetRef().GetToken(),
+			"lease-token",
+		)
+	}
+	if lease.GetTtlSeconds() != 30 {
+		t.Errorf("TtlSeconds = %d, want 30", lease.GetTtlSeconds())
+	}
+	if lease.GetExpiresAtUnixMs() != expires.UnixMilli() {
+		t.Errorf(
+			"ExpiresAtUnixMs = %d, want %d",
+			lease.GetExpiresAtUnixMs(),
+			expires.UnixMilli(),
+		)
+	}
+
+	remaining := lease.GetRemainingMs()
+	if remaining <= 9_000 || remaining > 10_000 {
+		t.Errorf(
+			"RemainingMs = %d, want approximates 10000",
+			remaining,
+		)
+	}
+
+	j.LeaseExpiresAt = time.Now().Add(-time.Second)
+
+	expired := toProtoLease(j, 30*time.Second)
+	if expired.GetRemainingMs() != 0 {
+		t.Errorf(
+			"RemainingMs expirado = %d, want 0",
+			expired.GetRemainingMs(),
+		)
 	}
 }
 

@@ -92,15 +92,10 @@ func (s *Server) AcquireJob(
 			JobType: string(acquired.Type),
 			Input:   acquired.Input,
 		},
-		Lease: &pb.JobLease{
-			Ref: &pb.LeaseRef{
-				WorkerId: acquired.WorkerID,
-				Attempt:  acquired.Attempt,
-				Token:    acquired.LeaseToken,
-			},
-			ExpiresAtUnixMs: acquired.LeaseExpiresAt.UnixMilli(),
-			TtlSecond:       uint32(s.config.LeaseTTL / time.Second),
-		},
+		Lease: toProtoLease(
+			acquired,
+			s.config.LeaseTTL,
+		),
 	}, nil
 }
 
