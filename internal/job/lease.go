@@ -22,11 +22,15 @@ func validateLease(
 		return ErrWorkerMismatch
 	}
 
-	if ref.Token == "" || j.LeaseToken != ref.Token {
+	if ref.Attempt < j.Attempt {
+		return ErrStaleAttempt
+	}
+
+	if ref.Attempt != j.Attempt {
 		return ErrLeaseMismatch
 	}
 
-	if ref.Attempt == 0 || j.Attempt != ref.Attempt {
+	if ref.Token == "" || j.LeaseToken != ref.Token {
 		return ErrLeaseMismatch
 	}
 

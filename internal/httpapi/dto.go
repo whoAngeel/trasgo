@@ -13,6 +13,9 @@ type CreateJobRequest struct {
 	Input string `json:"input" binding:"required,max=4096"`
 }
 
+// JobResponse es el DTO público de Gin. Deliberadamente no incluye
+// LeaseToken, LeaseExpiresAt, AcquireRequestID ni Completion: son
+// credenciales internas y no deben salir por HTTP ni por logs.
 type JobResponse struct {
 	ID       string `json:"id"`
 	Type     string `json:"type"`
