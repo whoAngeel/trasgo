@@ -21,6 +21,8 @@ service WorkerService {
 
   rpc CompleteJob(CompleteJobRequest) returns (CompleteJobResponse);
 
+  rpc FailJob(FailJobRequest) returns (FailJobResponse);
+
 }
 
 message PingRequest {
@@ -106,11 +108,13 @@ message JobAssignment {
 
 message JobStarted {
     string job_id = 1;
+    LeaseRef lease = 2;
 }
 
 message JobProgress{
     string job_id = 1;
     uint32 percent = 2;
+    LeaseRef lease = 3;
 }
 
 message JobResult{
@@ -154,6 +158,7 @@ message JobLease{
 }
 
 message RenewLeaseRequest {
+    // El worker no solicita TTL: la duración la decide el coordinador.
     string job_id = 1;
     LeaseRef lease = 2;
 }
@@ -169,5 +174,15 @@ message CompleteJobRequest {
 }
 
 message CompleteJobResponse {
+    string job_id = 1;
+}
+
+message FailJobRequest {
+    string job_id = 1;
+    LeaseRef lease = 2;
+    string error = 3;
+}
+
+message FailJobResponse {
     string job_id = 1;
 }
