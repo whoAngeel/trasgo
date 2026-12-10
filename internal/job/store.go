@@ -95,34 +95,77 @@ func (s *Store) Acquire(
 	return j, nil
 }
 
-// AcquireWithLease reserva un job pendiente y emite un lease.
+// AcquireWithLease reserva un job pendiente o recupera el lease vigente de
+// una solicitud idempotente.
 //
-// Incrementa Attempt y establece LeaseToken y LeaseExpiresAt. Comparte con
-// Acquire las validaciones de existencia, worker, estado y exclusividad del
-// worker, todas dentro del mismo lock.
+// El orden de comprobaciones es:
+//  1. argumentos,
+//  2. existencia del job,
+//  3. estado terminal,
+//  4. misma solicitud activa (mismo worker y requestID),
+//  5. capacidad del worker y emisión de un lease nuevo.
 //
-// Errores de dominio: los mismos que Acquire, más ErrInvalidLeaseTTL.
+// La comprobación de capacidad ocurre después del caso idempotente: el propio
+// job activo no debe bloquear la recuperación de su lease existente.
+//
+// Errores de dominio: los mismos que Acquire, más ErrInvalidLeaseTTL y
+// ErrInvalidRequestID.
 func (s *Store) AcquireWithLease(
 	jobID string,
 	workerID string,
+	requestID string,
 	ttl time.Duration,
 ) (Job, error) {
 	if ttl <= 0 {
 		return Job{}, ErrInvalidLeaseTTL
 	}
+	if strings.TrimSpace(workerID) == "" {
+		return Job{}, ErrInvalidWorkerID
+	}
+	if strings.TrimSpace(requestID) == "" {
+		return Job{}, ErrInvalidRequestID
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	j, err := s.acquireLocked(jobID, workerID)
-	if err != nil {
-		return Job{}, err
+	j, exists := s.jobs[jobID]
+	if !exists {
+		return Job{}, ErrNotFound
+	}
+
+	if j.State.IsTerminal() {
+		return Job{}, ErrJobTerminal
 	}
 
 	now := s.now()
 
+	if j.State == StateAssigned || j.State == StateRunning {
+		sameRequest := j.WorkerID == workerID &&
+			j.AcquireRequestID == requestID
+
+		if sameRequest {
+			if !now.Before(j.LeaseExpiresAt) {
+				return Job{}, ErrLeaseExpired
+			}
+
+			return j, nil
+		}
+
+		return Job{}, ErrJobNotPending
+	}
+
+	if j.State != StatePending {
+		return Job{}, ErrInvalidState
+	}
+
+	if s.workerHasActiveJobLocked(workerID) {
+		return Job{}, ErrWorkerBusy
+	}
+
 	j.State = StateAssigned
 	j.WorkerID = workerID
+	j.AcquireRequestID = requestID
 	j.Attempt++
 	j.LeaseToken = uuid.NewString()
 	j.LeaseExpiresAt = now.Add(ttl)
@@ -501,6 +544,7 @@ func (s *Store) ReapExpiredLeases(
 		}
 
 		j.WorkerID = ""
+		j.AcquireRequestID = ""
 		j.LeaseToken = ""
 		j.LeaseExpiresAt = time.Time{}
 		j.UpdatedAt = now

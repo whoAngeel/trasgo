@@ -43,9 +43,10 @@ type Job struct {
 	StartedAt  time.Time
 	FinishedAt time.Time
 
-	Attempt        uint64
-	LeaseToken     string
-	LeaseExpiresAt time.Time
+	Attempt          uint64
+	LeaseToken       string
+	LeaseExpiresAt   time.Time
+	AcquireRequestID string
 }
 
 var (
@@ -60,6 +61,10 @@ var (
 	// ErrInvalidWorkerID indica que el identificador del worker está vacío
 	// o contiene solo espacios.
 	ErrInvalidWorkerID = errors.New("invalid worker ID")
+
+	// ErrInvalidRequestID indica que el identificador de solicitud está
+	// vacío o contiene solo espacios.
+	ErrInvalidRequestID = errors.New("invalid request ID")
 
 	ErrWorkerMismatch = errors.New("worker mismatch")
 

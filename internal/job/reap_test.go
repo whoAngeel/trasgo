@@ -19,6 +19,7 @@ func attachLease(
 
 	j := store.jobs[jobID]
 	j.Attempt = attempt
+	j.AcquireRequestID = "request-" + j.ID
 	j.LeaseToken = "lease-token"
 	j.LeaseExpiresAt = expiresAt
 	j.Progress = 50
@@ -92,6 +93,12 @@ func TestReapExpiredRunningJob(t *testing.T) {
 	if got.Attempt != 1 {
 		t.Errorf("Attempt = %d, want 1", got.Attempt)
 	}
+	if got.AcquireRequestID != "" {
+		t.Errorf(
+			"AcquireRequestID = %q, want vacío",
+			got.AcquireRequestID,
+		)
+	}
 
 	persisted, err := store.Get(leased.ID)
 	if err != nil {
@@ -110,6 +117,12 @@ func TestReapExpiredRunningJob(t *testing.T) {
 		t.Errorf(
 			"LeaseExpiresAt persistido = %v, want zero",
 			persisted.LeaseExpiresAt,
+		)
+	}
+	if persisted.AcquireRequestID != "" {
+		t.Errorf(
+			"AcquireRequestID persistido = %q, want vacío",
+			persisted.AcquireRequestID,
 		)
 	}
 }
@@ -180,6 +193,12 @@ func TestReapMaxAttempts(t *testing.T) {
 	}
 	if got.Attempt != 3 {
 		t.Errorf("Attempt = %d, want 3", got.Attempt)
+	}
+	if got.AcquireRequestID != "" {
+		t.Errorf(
+			"AcquireRequestID = %q, want vacío",
+			got.AcquireRequestID,
+		)
 	}
 	if got.Progress != 50 {
 		t.Errorf("Progress = %d, want 50 (se conserva)", got.Progress)
@@ -348,6 +367,12 @@ func TestReapLeaseWithTokenButNoExpiration(t *testing.T) {
 	}
 	if got.Attempt != 1 {
 		t.Errorf("Attempt = %d, want 1", got.Attempt)
+	}
+	if got.AcquireRequestID != "" {
+		t.Errorf(
+			"AcquireRequestID = %q, want vacío",
+			got.AcquireRequestID,
+		)
 	}
 	if got.LeaseToken != "" {
 		t.Errorf("LeaseToken = %q, want vacío", got.LeaseToken)

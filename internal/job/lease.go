@@ -2,6 +2,12 @@ package job
 
 import "time"
 
+type LeaseRef struct {
+	WorkerID string
+	Attempt  uint64
+	Token    string
+}
+
 func validateLease(
 	j Job,
 	workerID string,

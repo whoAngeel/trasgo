@@ -22,6 +22,7 @@ func TestAcquireWithLease(t *testing.T) {
 	acquired, err := store.AcquireWithLease(
 		j.ID,
 		"desktop-01",
+		"req-1",
 		30*time.Second,
 	)
 	if err != nil {
@@ -37,6 +38,13 @@ func TestAcquireWithLease(t *testing.T) {
 
 	if acquired.LeaseToken == "" {
 		t.Fatal("expected lease token")
+	}
+
+	if acquired.AcquireRequestID != "req-1" {
+		t.Fatalf(
+			"expected request ID req-1, got %q",
+			acquired.AcquireRequestID,
+		)
 	}
 
 	expected := now.Add(30 * time.Second)

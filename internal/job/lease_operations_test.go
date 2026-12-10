@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 func mustAcquireLeasedJob(
@@ -19,7 +21,12 @@ func mustAcquireLeasedJob(
 
 	j := mustCreate(t, store, mustNewJob(t))
 
-	acquired, err := store.AcquireWithLease(j.ID, workerID, ttl)
+	acquired, err := store.AcquireWithLease(
+		j.ID,
+		workerID,
+		uuid.NewString(),
+		ttl,
+	)
 	if err != nil {
 		t.Fatalf("AcquireWithLease() error: %v", err)
 	}
@@ -53,6 +60,7 @@ func TestAcquireInvalidTTL(t *testing.T) {
 		if _, err := store.AcquireWithLease(
 			j.ID,
 			"desktop-01",
+			"req-1",
 			ttl,
 		); !errors.Is(err, ErrInvalidLeaseTTL) {
 			t.Fatalf(
@@ -335,6 +343,13 @@ func TestReapValidLease(t *testing.T) {
 	if persisted.Attempt != 1 {
 		t.Errorf("Attempt = %d, want 1", persisted.Attempt)
 	}
+	if persisted.AcquireRequestID != acquired.AcquireRequestID {
+		t.Errorf(
+			"AcquireRequestID = %q, want %q",
+			persisted.AcquireRequestID,
+			acquired.AcquireRequestID,
+		)
+	}
 }
 
 func TestReacquireExpiredJob(t *testing.T) {
@@ -358,6 +373,11 @@ func TestReacquireExpiredJob(t *testing.T) {
 		t.Fatal("LeaseToken inicial vacío")
 	}
 
+	firstRequestID := first.AcquireRequestID
+	if firstRequestID == "" {
+		t.Fatal("AcquireRequestID inicial vacío")
+	}
+
 	current = base.Add(31 * time.Second)
 
 	reaped := store.ReapExpiredLeases(3)
@@ -374,10 +394,19 @@ func TestReacquireExpiredJob(t *testing.T) {
 	if reaped[0].Attempt != 1 {
 		t.Fatalf("Attempt reapeado = %d, want 1", reaped[0].Attempt)
 	}
+	if reaped[0].AcquireRequestID != "" {
+		t.Fatalf(
+			"AcquireRequestID reapeado = %q, want vacío",
+			reaped[0].AcquireRequestID,
+		)
+	}
+
+	secondRequestID := "req-reacquire"
 
 	second, err := store.AcquireWithLease(
 		first.ID,
 		"desktop-01",
+		secondRequestID,
 		30*time.Second,
 	)
 	if err != nil {
@@ -392,6 +421,13 @@ func TestReacquireExpiredJob(t *testing.T) {
 	}
 	if second.LeaseToken == "" {
 		t.Error("LeaseToken vacío tras la re-adquisición")
+	}
+	if second.AcquireRequestID != secondRequestID {
+		t.Errorf(
+			"AcquireRequestID = %q, want %q",
+			second.AcquireRequestID,
+			secondRequestID,
+		)
 	}
 
 	wantExpiry := current.Add(30 * time.Second)
@@ -440,6 +476,7 @@ func TestConcurrentAcquireWithLease(t *testing.T) {
 			_, err := store.AcquireWithLease(
 				j.ID,
 				workerID,
+				fmt.Sprintf("req-%03d", i),
 				30*time.Second,
 			)
 			switch {
@@ -483,5 +520,278 @@ func TestConcurrentAcquireWithLease(t *testing.T) {
 	}
 	if final.LeaseToken == "" {
 		t.Error("LeaseToken vacío")
+	}
+}
+
+func TestAcquireWithLeaseSameRequestIsIdempotent(t *testing.T) {
+	base := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+	current := base
+
+	store := NewStore()
+	store.now = func() time.Time {
+		return current
+	}
+
+	j := mustCreate(t, store, mustNewJob(t))
+
+	first, err := store.AcquireWithLease(
+		j.ID,
+		"desktop-01",
+		"req-1",
+		30*time.Second,
+	)
+	if err != nil {
+		t.Fatalf("primer AcquireWithLease() error: %v", err)
+	}
+
+	current = base.Add(10 * time.Second)
+
+	second, err := store.AcquireWithLease(
+		j.ID,
+		"desktop-01",
+		"req-1",
+		30*time.Second,
+	)
+	if err != nil {
+		t.Fatalf("segundo AcquireWithLease() error: %v", err)
+	}
+
+	if second.LeaseToken != first.LeaseToken {
+		t.Errorf(
+			"LeaseToken = %q, want %q",
+			second.LeaseToken,
+			first.LeaseToken,
+		)
+	}
+	if !second.LeaseExpiresAt.Equal(first.LeaseExpiresAt) {
+		t.Errorf(
+			"LeaseExpiresAt = %v, want %v",
+			second.LeaseExpiresAt,
+			first.LeaseExpiresAt,
+		)
+	}
+	if !second.UpdatedAt.Equal(first.UpdatedAt) {
+		t.Errorf(
+			"UpdatedAt = %v, want %v",
+			second.UpdatedAt,
+			first.UpdatedAt,
+		)
+	}
+	if second.Attempt != 1 {
+		t.Errorf("Attempt = %d, want 1", second.Attempt)
+	}
+	if second.AcquireRequestID != "req-1" {
+		t.Errorf(
+			"AcquireRequestID = %q, want %q",
+			second.AcquireRequestID,
+			"req-1",
+		)
+	}
+}
+
+func TestAcquireWithLeaseSameRequestRunning(t *testing.T) {
+	base := time.Date(2026, 2, 2, 0, 0, 0, 0, time.UTC)
+	current := base
+
+	store := NewStore()
+	store.now = func() time.Time {
+		return current
+	}
+
+	j := mustCreate(t, store, mustNewJob(t))
+
+	first, err := store.AcquireWithLease(
+		j.ID,
+		"desktop-01",
+		"req-1",
+		30*time.Second,
+	)
+	if err != nil {
+		t.Fatalf("AcquireWithLease() error: %v", err)
+	}
+
+	running, err := store.Start(j.ID, "desktop-01")
+	if err != nil {
+		t.Fatalf("Start() error: %v", err)
+	}
+
+	current = base.Add(10 * time.Second)
+
+	second, err := store.AcquireWithLease(
+		j.ID,
+		"desktop-01",
+		"req-1",
+		30*time.Second,
+	)
+	if err != nil {
+		t.Fatalf("AcquireWithLease() en Running error: %v", err)
+	}
+
+	if second.State != StateRunning {
+		t.Errorf("State = %q, want %q", second.State, StateRunning)
+	}
+	if second.LeaseToken != first.LeaseToken {
+		t.Errorf(
+			"LeaseToken = %q, want %q",
+			second.LeaseToken,
+			first.LeaseToken,
+		)
+	}
+	if !second.LeaseExpiresAt.Equal(running.LeaseExpiresAt) {
+		t.Errorf(
+			"LeaseExpiresAt = %v, want %v",
+			second.LeaseExpiresAt,
+			running.LeaseExpiresAt,
+		)
+	}
+	if second.Attempt != 1 {
+		t.Errorf("Attempt = %d, want 1", second.Attempt)
+	}
+}
+
+func TestAcquireWithLeaseDifferentRequestIsNotIdempotent(t *testing.T) {
+	base := time.Date(2026, 2, 3, 0, 0, 0, 0, time.UTC)
+	current := base
+
+	store := NewStore()
+	store.now = func() time.Time {
+		return current
+	}
+
+	j := mustCreate(t, store, mustNewJob(t))
+
+	if _, err := store.AcquireWithLease(
+		j.ID,
+		"desktop-01",
+		"req-1",
+		30*time.Second,
+	); err != nil {
+		t.Fatalf("AcquireWithLease() error: %v", err)
+	}
+
+	current = base.Add(5 * time.Second)
+
+	_, err := store.AcquireWithLease(
+		j.ID,
+		"desktop-01",
+		"req-2",
+		30*time.Second,
+	)
+	if !errors.Is(err, ErrJobNotPending) {
+		t.Fatalf("error = %v, want %v", err, ErrJobNotPending)
+	}
+}
+
+func TestAcquireWithLeaseSameRequestExpired(t *testing.T) {
+	base := time.Date(2026, 2, 4, 0, 0, 0, 0, time.UTC)
+	current := base
+
+	store := NewStore()
+	store.now = func() time.Time {
+		return current
+	}
+
+	j := mustCreate(t, store, mustNewJob(t))
+
+	if _, err := store.AcquireWithLease(
+		j.ID,
+		"desktop-01",
+		"req-1",
+		30*time.Second,
+	); err != nil {
+		t.Fatalf("AcquireWithLease() error: %v", err)
+	}
+
+	current = base.Add(31 * time.Second)
+
+	_, err := store.AcquireWithLease(
+		j.ID,
+		"desktop-01",
+		"req-1",
+		30*time.Second,
+	)
+	if !errors.Is(err, ErrLeaseExpired) {
+		t.Fatalf("error = %v, want %v", err, ErrLeaseExpired)
+	}
+}
+
+func TestAcquireWithLeaseTerminalJob(t *testing.T) {
+	base := time.Date(2026, 2, 5, 0, 0, 0, 0, time.UTC)
+	current := base
+
+	store := NewStore()
+	store.now = func() time.Time {
+		return current
+	}
+
+	j := mustCreate(t, store, mustNewJob(t))
+
+	if _, err := store.AcquireWithLease(
+		j.ID,
+		"desktop-01",
+		"req-1",
+		30*time.Second,
+	); err != nil {
+		t.Fatalf("AcquireWithLease() error: %v", err)
+	}
+
+	if _, err := store.Start(j.ID, "desktop-01"); err != nil {
+		t.Fatalf("Start() error: %v", err)
+	}
+
+	if _, err := store.Complete(
+		j.ID,
+		"desktop-01",
+		"done",
+	); err != nil {
+		t.Fatalf("Complete() error: %v", err)
+	}
+
+	_, err := store.AcquireWithLease(
+		j.ID,
+		"desktop-01",
+		"req-1",
+		30*time.Second,
+	)
+	if !errors.Is(err, ErrJobTerminal) {
+		t.Fatalf("error = %v, want %v", err, ErrJobTerminal)
+	}
+}
+
+func TestAcquireWithLeaseInvalidRequestID(t *testing.T) {
+	store := NewStore()
+	j := mustCreate(t, store, mustNewJob(t))
+
+	for _, requestID := range []string{"", " ", "\t\n"} {
+		if _, err := store.AcquireWithLease(
+			j.ID,
+			"desktop-01",
+			requestID,
+			30*time.Second,
+		); !errors.Is(err, ErrInvalidRequestID) {
+			t.Fatalf(
+				"AcquireWithLease(requestID=%q) error = %v, want %v",
+				requestID,
+				err,
+				ErrInvalidRequestID,
+			)
+		}
+	}
+
+	persisted, err := store.Get(j.ID)
+	if err != nil {
+		t.Fatalf("Get() error: %v", err)
+	}
+	if persisted.State != StatePending {
+		t.Errorf("State = %q, want %q", persisted.State, StatePending)
+	}
+	if persisted.Attempt != 0 {
+		t.Errorf("Attempt = %d, want 0", persisted.Attempt)
+	}
+	if persisted.AcquireRequestID != "" {
+		t.Errorf(
+			"AcquireRequestID = %q, want vacío",
+			persisted.AcquireRequestID,
+		)
 	}
 }
