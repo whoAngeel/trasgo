@@ -10,11 +10,19 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go/jetstream"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	pb "github.com/whoAngeel/worker/gen/worker/v1"
 	"github.com/whoAngeel/worker/internal/executor"
 	"github.com/whoAngeel/worker/internal/messaging"
 )
+
+const finalizeAttempts = 3
+
+// errNoAcknowledge indica que la entrega NO debe confirmarse. El job debe
+// quedar recuperable por el Reaper (interrupción o pérdida de autorización).
+var errNoAcknowledge = errors.New("delivery not acknowledged")
 
 // handleDelivery resuelve una entrega del broker.
 //
@@ -195,68 +203,175 @@ func (c *Consumer) executeGranted(
 		return ctx.Err()
 	})
 
+	// Interrupción: no es un fallo definitivo del job. Sin FailJob y sin ACK.
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if execErr != nil {
-		return c.fail(ctx, msg, jobID, ref, execErr)
+	if execErr != nil &&
+		(errors.Is(execErr, context.Canceled) ||
+			errors.Is(execErr, context.DeadlineExceeded)) {
+		log.Printf("consumer: job %s interrupted: %v", jobID, execErr)
+		return nil
 	}
 
-	return c.complete(ctx, msg, jobID, ref, result)
+	if execErr != nil {
+		return c.finishFailure(ctx, msg, jobID, ref, execErr)
+	}
+
+	return c.finishSuccess(ctx, msg, jobID, ref, result)
 }
 
-func (c *Consumer) complete(
+// finishSuccess registra el resultado y solo después confirma la entrega.
+func (c *Consumer) finishSuccess(
 	ctx context.Context,
 	msg jetstream.Msg,
 	jobID string,
 	ref *pb.LeaseRef,
 	result string,
 ) error {
-	rpcCtx, cancel := context.WithTimeout(ctx, c.config.RPCTimeout)
-	_, err := c.coordinator.CompleteJob(rpcCtx, &pb.CompleteJobRequest{
-		JobId:  jobID,
-		Lease:  ref,
-		Result: result,
-	})
-	cancel()
-
-	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
+	if err := c.completeJob(ctx, jobID, ref, result); err != nil {
+		if errors.Is(err, errNoAcknowledge) {
+			// Pérdida de autorización: el Reaper debe poder recuperar el job.
+			return nil
 		}
-
-		log.Printf("consumer: complete job %s: %v", jobID, err)
-		return c.retryLater(msg)
+		return err
 	}
 
 	return c.acknowledge(ctx, msg)
 }
 
-func (c *Consumer) fail(
+// finishFailure registra el fallo definitivo y solo después confirma la
+// entrega. Una pérdida de autorización no se convierte en fallo definitivo.
+func (c *Consumer) finishFailure(
 	ctx context.Context,
 	msg jetstream.Msg,
 	jobID string,
 	ref *pb.LeaseRef,
 	cause error,
 ) error {
-	rpcCtx, cancel := context.WithTimeout(ctx, c.config.RPCTimeout)
-	_, err := c.coordinator.FailJob(rpcCtx, &pb.FailJobRequest{
-		JobId: jobID,
-		Lease: ref,
-		Error: cause.Error(),
-	})
-	cancel()
+	if err := c.failJob(ctx, jobID, ref, cause); err != nil {
+		if errors.Is(err, errNoAcknowledge) {
+			return nil
+		}
+		return err
+	}
 
-	if err != nil {
+	return c.acknowledge(ctx, msg)
+}
+
+func (c *Consumer) completeJob(
+	ctx context.Context,
+	jobID string,
+	ref *pb.LeaseRef,
+	result string,
+) error {
+	err := c.finalizeWithRetry(ctx, func(ctx context.Context) error {
+		rpcCtx, cancel := context.WithTimeout(ctx, c.config.RPCTimeout)
+		defer cancel()
+
+		_, err := c.coordinator.CompleteJob(
+			rpcCtx,
+			&pb.CompleteJobRequest{
+				JobId:  jobID,
+				Lease:  ref,
+				Result: result,
+			},
+		)
+		return err
+	})
+
+	return c.classifyFinalizationError(jobID, "completion", err)
+}
+
+func (c *Consumer) failJob(
+	ctx context.Context,
+	jobID string,
+	ref *pb.LeaseRef,
+	cause error,
+) error {
+	err := c.finalizeWithRetry(ctx, func(ctx context.Context) error {
+		rpcCtx, cancel := context.WithTimeout(ctx, c.config.RPCTimeout)
+		defer cancel()
+
+		_, err := c.coordinator.FailJob(
+			rpcCtx,
+			&pb.FailJobRequest{
+				JobId: jobID,
+				Lease: ref,
+				Error: cause.Error(),
+			},
+		)
+		return err
+	})
+
+	return c.classifyFinalizationError(jobID, "failure", err)
+}
+
+// finalizeWithRetry reintenta la MISMA finalización ante errores inciertos.
+// No reejecuta el trabajo: reutiliza el mismo lease ref y el mismo resultado.
+func (c *Consumer) finalizeWithRetry(
+	ctx context.Context,
+	call func(context.Context) error,
+) error {
+	var lastErr error
+
+	for attempt := 1; attempt <= finalizeAttempts; attempt++ {
+		err := call(ctx)
+		if err == nil {
+			return nil
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 
-		log.Printf("consumer: fail job %s: %v", jobID, err)
-		return c.retryLater(msg)
+		switch status.Code(err) {
+		case codes.DeadlineExceeded, codes.Unavailable:
+			lastErr = err
+			log.Printf(
+				"consumer: finalization uncertain (attempt %d/%d): %v",
+				attempt,
+				finalizeAttempts,
+				err,
+			)
+			continue
+		default:
+			return err
+		}
 	}
 
-	return c.acknowledge(ctx, msg)
+	return lastErr
+}
+
+func (c *Consumer) classifyFinalizationError(
+	jobID string,
+	operation string,
+	err error,
+) error {
+	if err == nil {
+		return nil
+	}
+
+	if isAuthorizationLost(err) {
+		// No ACK: el job debe poder recuperarse mediante el Reaper.
+		log.Printf(
+			"consumer: %s not acknowledged for job %s: %v",
+			operation,
+			jobID,
+			err,
+		)
+		return fmt.Errorf("%w: %w", errNoAcknowledge, err)
+	}
+
+	return err
+}
+
+func isAuthorizationLost(err error) bool {
+	switch status.Code(err) {
+	case codes.PermissionDenied, codes.FailedPrecondition, codes.NotFound:
+		return true
+	default:
+		return false
+	}
 }
 
 // acknowledge confirma la entrega una vez que el resultado quedó registrado.
