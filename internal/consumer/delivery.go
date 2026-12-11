@@ -6,19 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"strconv"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/nats-io/nats.go/jetstream"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 
 	pb "github.com/whoAngeel/worker/gen/worker/v1"
 	"github.com/whoAngeel/worker/internal/executor"
 	"github.com/whoAngeel/worker/internal/messaging"
 )
-
-const acquireAttempts = 3
 
 // handleDelivery resuelve una entrega del broker.
 //
@@ -35,7 +31,11 @@ func (c *Consumer) handleDelivery(
 		return msg.Term()
 	}
 
-	acquired, err := c.acquire(ctx, msg, jobID)
+	// Un RequestID por entrega. Los reintentos del mismo AcquireJob lo
+	// reutilizan; una nueva entrega o un nuevo intento de ejecución no.
+	requestID := uuid.NewString()
+
+	acquired, err := c.acquireWithRetry(ctx, msg, jobID, requestID)
 	if err != nil {
 		return err
 	}
@@ -84,87 +84,6 @@ func decodeJobMessage(msg jetstream.Msg) (string, bool) {
 	}
 
 	return payload.JobID, true
-}
-
-// acquire solicita el job al coordinador y clasifica los errores de la
-// adquisición. Devuelve (nil, nil) cuando la entrega no debe confirmarse ni
-// reentregarse (job inexistente), y (nil, error) cuando ya se resolvió con un
-// NAK o cuando hay que detener el bucle.
-func (c *Consumer) acquire(
-	ctx context.Context,
-	msg jetstream.Msg,
-	jobID string,
-) (*pb.AcquireJobResponse, error) {
-	requestID := c.requestID(msg, jobID)
-
-	for attempt := 1; attempt <= acquireAttempts; attempt++ {
-		rpcCtx, cancel := context.WithTimeout(ctx, c.config.RPCTimeout)
-		acquired, err := c.coordinator.AcquireJob(
-			rpcCtx,
-			&pb.AcquireJobRequest{
-				JobId:     jobID,
-				WorkerId:  c.config.WorkerID,
-				RequestId: requestID,
-			},
-		)
-		cancel()
-
-		if err == nil {
-			if acquired == nil {
-				log.Printf(
-					"consumer: coordinator returned no response for job %s",
-					jobID,
-				)
-				return nil, c.retryLater(msg)
-			}
-			return acquired, nil
-		}
-
-		if ctx.Err() != nil {
-			// Cancelación del proceso: salir sin ACK.
-			return nil, ctx.Err()
-		}
-
-		switch status.Code(err) {
-		case codes.DeadlineExceeded:
-			// La adquisición es idempotente por RequestID: reintentar es seguro.
-			log.Printf(
-				"consumer: acquire job %s timed out (attempt %d/%d)",
-				jobID,
-				attempt,
-				acquireAttempts,
-			)
-			continue
-
-		case codes.NotFound:
-			// El job no existe en el coordinador. No confirmar: se deja la
-			// entrega pendiente para reconciliación.
-			log.Printf(
-				"consumer: job %s not found; leaving delivery unconfirmed",
-				jobID,
-			)
-			return nil, nil
-
-		case codes.Unavailable:
-			log.Printf(
-				"consumer: coordinator unavailable for job %s: %v",
-				jobID,
-				err,
-			)
-			return nil, c.retryLater(msg)
-
-		default:
-			log.Printf("consumer: acquire job %s: %v", jobID, err)
-			return nil, c.retryLater(msg)
-		}
-	}
-
-	log.Printf(
-		"consumer: acquire job %s exhausted %d attempts",
-		jobID,
-		acquireAttempts,
-	)
-	return nil, c.retryLater(msg)
 }
 
 // validateGranted comprueba que una respuesta GRANTED sea utilizable: el
@@ -226,11 +145,22 @@ func validateGranted(
 	return nil
 }
 
+// executeGranted coordina el ciclo autorizado de una entrega:
+//
+//  1. marcar el worker como ocupado,
+//  2. confirmar StartJob,
+//  3. construir el Task desde el assignment del coordinador,
+//  4. ejecutar,
+//  5. registrar CompleteJob o FailJob,
+//  6. confirmar la entrega con DoubleAck.
 func (c *Consumer) executeGranted(
 	ctx context.Context,
 	msg jetstream.Msg,
 	acquired *pb.AcquireJobResponse,
 ) error {
+	c.busy.Store(true)
+	defer c.busy.Store(false)
+
 	assignment := acquired.GetAssignment()
 	jobID := assignment.GetJobId()
 	ref := leaseRef(acquired.GetLease())
@@ -252,18 +182,18 @@ func (c *Consumer) executeGranted(
 		return c.retryLater(msg)
 	}
 
+	// Se ejecutan los datos autorizados por el coordinador, no los del
+	// mensaje del broker.
 	task := executor.Task{
 		ID:    assignment.GetJobId(),
 		Type:  assignment.GetJobType(),
 		Input: assignment.GetInput(),
 	}
 
-	c.busy.Store(true)
 	result, execErr := c.executor.Execute(ctx, task, func(uint32) error {
 		// El progreso se enviará por el stream Connect en una etapa posterior.
 		return ctx.Err()
 	})
-	c.busy.Store(false)
 
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -346,18 +276,6 @@ func (c *Consumer) retryLater(msg jetstream.Msg) error {
 	}
 
 	return msg.NakWithDelay(c.config.RetryDelay)
-}
-
-// requestID deriva un identificador estable por mensaje. La secuencia del
-// stream no cambia entre redeliveries, así que un retry recupera el mismo
-// lease en lugar de tratarse como una adquisición distinta.
-func (c *Consumer) requestID(msg jetstream.Msg, fallback string) string {
-	meta, err := msg.Metadata()
-	if err != nil {
-		return fallback
-	}
-
-	return strconv.FormatUint(meta.Sequence.Stream, 10)
 }
 
 func leaseRef(lease *pb.JobLease) *pb.LeaseRef {
