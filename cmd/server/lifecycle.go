@@ -10,6 +10,8 @@ import (
 
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
+
+	"github.com/whoAngeel/worker/internal/job"
 )
 
 func serve(
@@ -17,6 +19,7 @@ func serve(
 	grpcServer *grpc.Server,
 	listener net.Listener,
 	httpServer *http.Server,
+	jobStore *job.Store,
 ) error {
 	g, runCtx := errgroup.WithContext(ctx)
 
@@ -42,6 +45,15 @@ func serve(
 		}
 
 		return err
+	})
+
+	g.Go(func() error {
+		return job.RunLeaseReaper(
+			runCtx,
+			jobStore,
+			leaseReapInterval,
+			maxLeaseAttempts,
+		)
 	})
 
 	g.Go(func() error {

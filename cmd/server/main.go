@@ -243,23 +243,10 @@ func main() {
 		jobs:     jobStore,
 	})
 
-	// El reaper recupera los leases vencidos. Es el único mecanismo de
-	// redistribución: el stream ya no entrega trabajos.
-	go func() {
-		if err := job.RunLeaseReaper(
-			ctx,
-			jobStore,
-			leaseReapInterval,
-			maxLeaseAttempts,
-		); err != nil {
-			log.Printf("Lease reaper stopped: %v", err)
-		}
-	}()
-
 	log.Println("Worker server is running on 127.0.0.1:50051")
 
 	if err := serve(
-		ctx, server, listener, httpServer,
+		ctx, server, listener, httpServer, jobStore,
 	); err != nil {
 		log.Printf("Coordinator failed :%v", err)
 		os.Exit(1)
