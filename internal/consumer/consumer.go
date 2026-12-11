@@ -1,0 +1,222 @@
+package consumer
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync/atomic"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+
+	pb "github.com/whoAngeel/worker/gen/worker/v1"
+	"github.com/whoAngeel/worker/internal/executor"
+	"github.com/whoAngeel/worker/internal/messaging"
+)
+
+const (
+	defaultCoordinatorAddr = "localhost:50051"
+	defaultFetchWait       = 2 * time.Second
+	defaultRPCTimeout      = 5 * time.Second
+	defaultRetryDelay      = 2 * time.Second
+
+	natsConnectTimeout    = 3 * time.Second
+	consumerLookupTimeout = 5 * time.Second
+)
+
+type Config struct {
+	WorkerID string
+
+	// NATSURL y CoordinatorAddr permiten apuntar a otro entorno. Si quedan
+	// vacíos se usan nats.DefaultURL y localhost:50051.
+	NATSURL         string
+	CoordinatorAddr string
+
+	FetchWait  time.Duration
+	RPCTimeout time.Duration
+	RetryDelay time.Duration
+}
+
+// Validate comprueba los campos imprescindibles antes de abrir conexiones.
+func (c Config) Validate() error {
+	if c.WorkerID == "" {
+		return errors.New("worker ID is required")
+	}
+	return nil
+}
+
+func (c Config) withDefaults() Config {
+	if c.NATSURL == "" {
+		c.NATSURL = nats.DefaultURL
+	}
+	if c.CoordinatorAddr == "" {
+		c.CoordinatorAddr = defaultCoordinatorAddr
+	}
+	if c.FetchWait <= 0 {
+		c.FetchWait = defaultFetchWait
+	}
+	if c.RPCTimeout <= 0 {
+		c.RPCTimeout = defaultRPCTimeout
+	}
+	if c.RetryDelay <= 0 {
+		c.RetryDelay = defaultRetryDelay
+	}
+	return c
+}
+
+// Consumer procesa entregas del broker y coordina con el server gRPC.
+//
+// La conexión NATS, el cliente gRPC y el jetstream.Consumer se crean una sola
+// vez y se reutilizan durante toda la vida del proceso. Nunca se abre una
+// conexión por job.
+type Consumer struct {
+	broker      jetstream.Consumer
+	coordinator pb.WorkerServiceClient
+	executor    *executor.Executor
+	config      Config
+	busy        *atomic.Bool
+
+	// Titularidad de las conexiones para liberarlas en Close.
+	nc   *nats.Conn
+	conn *grpc.ClientConn
+}
+
+// New construye un Consumer con dependencias ya establecidas.
+//
+// Es útil para inyectar un consumer de JetStream y un cliente gRPC cuyo
+// ciclo de vida administra el llamador. Para el caso habitual (conectar y
+// recuperar el consumer existente) usa Open.
+func New(
+	broker jetstream.Consumer,
+	coordinator pb.WorkerServiceClient,
+	exec *executor.Executor,
+	config Config,
+) (*Consumer, error) {
+	config = config.withDefaults()
+
+	if err := config.Validate(); err != nil {
+		return nil, err
+	}
+	if broker == nil {
+		return nil, errors.New("broker consumer is required")
+	}
+	if coordinator == nil {
+		return nil, errors.New("coordinator client is required")
+	}
+	if exec == nil {
+		exec = executor.New()
+	}
+
+	return &Consumer{
+		broker:      broker,
+		coordinator: coordinator,
+		executor:    exec,
+		config:      config,
+		busy:        new(atomic.Bool),
+	}, nil
+}
+
+// Open conecta a NATS, recupera el consumer existente y abre el canal gRPC
+// contra el coordinador. Debe invocarse una sola vez al arrancar el worker.
+//
+// No crea ni modifica la topología: el coordinador es quien llama a
+// messaging.EnsureTopology. El worker solo recupera el consumer durable.
+func Open(ctx context.Context, config Config) (*Consumer, error) {
+	config = config.withDefaults()
+
+	if err := config.Validate(); err != nil {
+		return nil, err
+	}
+
+	nc, err := nats.Connect(
+		config.NATSURL,
+		nats.Name(config.WorkerID),
+		nats.Timeout(natsConnectTimeout),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("connect nats %q: %w", config.NATSURL, err)
+	}
+
+	js, err := jetstream.New(nc)
+	if err != nil {
+		nc.Close()
+		return nil, fmt.Errorf("create jetstream client: %w", err)
+	}
+
+	lookupCtx, cancel := context.WithTimeout(ctx, consumerLookupTimeout)
+	broker, err := js.Consumer(
+		lookupCtx,
+		messaging.StreamName,
+		messaging.ConsumerName,
+	)
+	cancel()
+	if err != nil {
+		nc.Close()
+		return nil, fmt.Errorf(
+			"lookup consumer %q: %w",
+			messaging.ConsumerName,
+			err,
+		)
+	}
+
+	conn, err := grpc.NewClient(
+		config.CoordinatorAddr,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	)
+	if err != nil {
+		nc.Close()
+		return nil, fmt.Errorf(
+			"dial coordinator %q: %w",
+			config.CoordinatorAddr,
+			err,
+		)
+	}
+
+	c, err := New(
+		broker,
+		pb.NewWorkerServiceClient(conn),
+		executor.New(),
+		config,
+	)
+	if err != nil {
+		_ = conn.Close()
+		nc.Close()
+		return nil, err
+	}
+
+	// New no posee las conexiones; Open sí, para poder cerrarlas en Close.
+	c.nc = nc
+	c.conn = conn
+
+	return c, nil
+}
+
+// Close libera las conexiones abiertas por Open. Es seguro llamarlo varias
+// veces: las conexiones se cierran una sola vez.
+func (c *Consumer) Close() error {
+	if c == nil {
+		return nil
+	}
+
+	var errs []error
+
+	if c.conn != nil {
+		if err := c.conn.Close(); err != nil {
+			errs = append(
+				errs,
+				fmt.Errorf("close coordinator connection: %w", err),
+			)
+		}
+		c.conn = nil
+	}
+
+	if c.nc != nil {
+		c.nc.Close()
+		c.nc = nil
+	}
+
+	return errors.Join(errs...)
+}

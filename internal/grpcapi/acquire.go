@@ -42,6 +42,18 @@ func (s *Server) AcquireJob(
 		)
 	}
 
+	stored, err := s.jobs.Get(jobID)
+	if err != nil {
+		return nil, toStatusError(err)
+	}
+
+	// Los jobs terminales se responden como tal antes de evaluar la
+	// disponibilidad del worker. Así un worker pausado u offline no provoca
+	// redeliveries de un job que ya terminó.
+	if stored.State.IsTerminal() {
+		return alreadyTerminal(), nil
+	}
+
 	switch registered.EffectiveState(
 		time.Now(),
 		s.config.WorkerTTL,
@@ -52,20 +64,13 @@ func (s *Server) AcquireJob(
 		return retryLater(), nil
 	}
 
-	stored, err := s.jobs.Get(jobID)
-	if err != nil {
-		return nil, toStatusError(err)
-	}
-
-	// La compatibilidad se evalúa sobre el job almacenado en el
-	// coordinador, no sobre el mensaje recibido de JetStream. Los jobs
-	// terminales se informan como terminales sin exigir compatibilidad.
+	// La compatibilidad se evalúa sobre el job almacenado en el coordinador,
+	// no sobre el mensaje recibido de JetStream.
 	//
-	// Un worker incompatible no es un error RPC: no puede ejecutar este
-	// job, pero otro worker del grupo sí. Se responde RETRY_LATER para
-	// que la entrega no se descarte y el siguiente worker pueda intentarlo.
-	if !stored.State.IsTerminal() &&
-		!workerSupports(registered, stored.Type) {
+	// Un worker incompatible no es un error RPC: no puede ejecutar este job,
+	// pero otro worker del grupo sí. Se responde RETRY_LATER para que la
+	// entrega no se descarte y el siguiente worker pueda intentarlo.
+	if !workerSupports(registered, stored.Type) {
 		return retryLater(), nil
 	}
 

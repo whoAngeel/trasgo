@@ -233,6 +233,51 @@ func TestAcquireJobTerminal(t *testing.T) {
 	}
 }
 
+// TestAcquireJobTerminalBeatsWorkerAvailability fija el orden: un job terminal
+// se responde ALREADY_TERMINAL aunque el worker esté pausado u offline.
+func TestAcquireJobTerminalBeatsWorkerAvailability(t *testing.T) {
+	env := newIntegrationEnv(t)
+	ctx := testContext(t)
+
+	registerTestWorker(
+		t, env.workers, "desktop-01", worker.StatePaused, "simulation",
+	)
+	j := createTestJob(t, env.jobs, job.TypeSimulation)
+
+	acquired, err := env.jobs.AcquireWithLease(
+		j.ID,
+		"desktop-99",
+		"req-1",
+		30*time.Second,
+	)
+	if err != nil {
+		t.Fatalf("AcquireWithLease() error: %v", err)
+	}
+
+	ref := job.LeaseRef{
+		WorkerID: acquired.WorkerID,
+		Attempt:  acquired.Attempt,
+		Token:    acquired.LeaseToken,
+	}
+	if _, err := env.jobs.StartWithLease(j.ID, ref); err != nil {
+		t.Fatalf("StartWithLease() error: %v", err)
+	}
+	if _, err := env.jobs.CompleteWithLease(j.ID, ref, "done"); err != nil {
+		t.Fatalf("CompleteWithLease() error: %v", err)
+	}
+
+	resp, err := env.client.AcquireJob(
+		ctx,
+		acquireRequest(j.ID, "desktop-01", "req-2"),
+	)
+	if err != nil {
+		t.Fatalf("AcquireJob() error: %v", err)
+	}
+	if got := resp.GetDecision(); got != pb.AcquireJobDecision_ACQUIRE_JOB_DECISION_ALREADY_TERMINAL {
+		t.Fatalf("decision = %s, want ALREADY_TERMINAL", got)
+	}
+}
+
 func TestAcquireJobInvalidRequest(t *testing.T) {
 	env := newIntegrationEnv(t)
 	ctx := testContext(t)

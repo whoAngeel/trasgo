@@ -1,0 +1,96 @@
+package consumer
+
+import (
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+)
+
+func TestConfigWithDefaults(t *testing.T) {
+	got := Config{WorkerID: "desktop-01"}.withDefaults()
+
+	if got.NATSURL != nats.DefaultURL {
+		t.Errorf("NATSURL = %q, want %q", got.NATSURL, nats.DefaultURL)
+	}
+	if got.CoordinatorAddr != defaultCoordinatorAddr {
+		t.Errorf(
+			"CoordinatorAddr = %q, want %q",
+			got.CoordinatorAddr,
+			defaultCoordinatorAddr,
+		)
+	}
+	if got.FetchWait != defaultFetchWait {
+		t.Errorf("FetchWait = %s, want %s", got.FetchWait, defaultFetchWait)
+	}
+	if got.RPCTimeout != defaultRPCTimeout {
+		t.Errorf("RPCTimeout = %s, want %s", got.RPCTimeout, defaultRPCTimeout)
+	}
+	if got.RetryDelay != defaultRetryDelay {
+		t.Errorf("RetryDelay = %s, want %s", got.RetryDelay, defaultRetryDelay)
+	}
+}
+
+func TestConfigWithDefaultsKeepsExplicitValues(t *testing.T) {
+	input := Config{
+		WorkerID:        "desktop-01",
+		NATSURL:         "nats://broker:4222",
+		CoordinatorAddr: "coordinator:50051",
+		FetchWait:       time.Second,
+		RPCTimeout:      2 * time.Second,
+		RetryDelay:      3 * time.Second,
+	}
+
+	got := input.withDefaults()
+
+	if got != input {
+		t.Errorf("withDefaults() = %+v, want %+v", got, input)
+	}
+}
+
+func TestConfigValidate(t *testing.T) {
+	if err := (Config{}).Validate(); err == nil {
+		t.Fatal("Validate() error = nil, want error for empty worker ID")
+	}
+
+	if err := (Config{WorkerID: "desktop-01"}).Validate(); err != nil {
+		t.Fatalf("Validate() error = %v, want nil", err)
+	}
+}
+
+func TestNewRejectsMissingWorkerID(t *testing.T) {
+	if _, err := New(nil, nil, nil, Config{}); err == nil {
+		t.Fatal("New() error = nil, want error for empty worker ID")
+	}
+}
+
+func TestNewRejectsMissingBroker(t *testing.T) {
+	_, err := New(
+		nil,
+		nil,
+		nil,
+		Config{WorkerID: "desktop-01"},
+	)
+	if err == nil {
+		t.Fatal("New() error = nil, want error for nil broker")
+	}
+}
+
+func TestCloseOnNilConsumer(t *testing.T) {
+	var c *Consumer
+
+	if err := c.Close(); err != nil {
+		t.Fatalf("Close() error = %v, want nil", err)
+	}
+}
+
+func TestCloseIsIdempotent(t *testing.T) {
+	c := &Consumer{}
+
+	if err := c.Close(); err != nil {
+		t.Fatalf("primer Close() error = %v, want nil", err)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatalf("segundo Close() error = %v, want nil", err)
+	}
+}

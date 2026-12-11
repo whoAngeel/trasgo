@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/whoAngeel/worker/gen/worker/v1"
+	"github.com/whoAngeel/worker/internal/job"
 	"github.com/whoAngeel/worker/internal/worker"
 )
 
@@ -136,12 +137,39 @@ func (s *Server) handleStreamProgress(
 		return err
 	}
 
+	// La identidad del stream debe coincidir con la del lease. El Store
+	// valida el lease contra el job, pero desconoce qué worker abrió este
+	// stream; sin esta comprobación un lease de otro worker sería aceptado.
+	if ref.WorkerID != workerID {
+		return status.Error(
+			codes.PermissionDenied,
+			"lease worker does not match stream identity",
+		)
+	}
+
 	if _, err := s.jobs.UpdateProgressWithLease(
 		jobID,
 		ref,
 		progress.GetPercent(),
 	); err != nil {
-		return toStatusError(err)
+		// El progreso es información secundaria: un evento obsoleto no debe
+		// tumbar el stream del worker. Solo los errores que indican un
+		// mensaje malformado o una identidad inconsistente cierran la sesión.
+		switch {
+		case errors.Is(err, job.ErrStaleAttempt),
+			errors.Is(err, job.ErrLeaseExpired),
+			errors.Is(err, job.ErrJobTerminal):
+			log.Printf(
+				"job progress ignored: job=%s worker=%s percent=%d err=%v",
+				jobID,
+				workerID,
+				progress.GetPercent(),
+				err,
+			)
+			return nil
+		default:
+			return toStatusError(err)
+		}
 	}
 
 	log.Printf(

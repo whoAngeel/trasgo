@@ -135,6 +135,13 @@ func (s *Store) UpdateProgressWithLease(
 		return Job{}, ErrNotFound
 	}
 
+	// El progreso sobre un job terminal es irrelevante: se distingue de un
+	// token incorrecto para que el llamador pueda ignorarlo sin confundirlo
+	// con un problema de identidad.
+	if j.State.IsTerminal() {
+		return Job{}, ErrJobTerminal
+	}
+
 	now := s.now()
 
 	if err := validateLease(j, ref, now); err != nil {
