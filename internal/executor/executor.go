@@ -8,6 +8,10 @@ import (
 
 var ErrUnsupportedTask = errors.New("unsupported task type")
 
+// Restricción temporal del laboratorio mientras no haya renovación
+// concurrente de lease: 10 pasos de 500ms ≈ 5s.
+const simulationStep = 500 * time.Millisecond
+
 type Task struct {
 	ID    string
 	Type  string
@@ -25,7 +29,7 @@ func (e *Executor) Execute(ctx context.Context,
 	task Task, progress ProgressFunc) (string, error) {
 	switch task.Type {
 	case "simulation":
-		return simulate(ctx, task, progress, 2*time.Second)
+		return simulate(ctx, task, progress, simulationStep)
 	default:
 		return "", ErrUnsupportedTask
 	}

@@ -23,6 +23,10 @@ const (
 	defaultRPCTimeout      = 5 * time.Second
 	defaultRetryDelay      = 2 * time.Second
 
+	// defaultExecutionBudget es el tiempo mínimo que debe quedar en el lease
+	// para iniciar el executor. Valor del laboratorio (trabajos cortos).
+	defaultExecutionBudget = 5 * time.Second
+
 	natsConnectTimeout    = 3 * time.Second
 	consumerLookupTimeout = 5 * time.Second
 )
@@ -38,6 +42,10 @@ type Config struct {
 	FetchWait  time.Duration
 	RPCTimeout time.Duration
 	RetryDelay time.Duration
+
+	// ExecutionBudget es el tiempo mínimo que debe quedar en el lease antes
+	// de iniciar el executor. Restricción temporal del laboratorio.
+	ExecutionBudget time.Duration
 }
 
 // Validate comprueba los campos imprescindibles antes de abrir conexiones.
@@ -63,6 +71,9 @@ func (c Config) withDefaults() Config {
 	}
 	if c.RetryDelay <= 0 {
 		c.RetryDelay = defaultRetryDelay
+	}
+	if c.ExecutionBudget <= 0 {
+		c.ExecutionBudget = defaultExecutionBudget
 	}
 	return c
 }

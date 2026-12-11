@@ -29,6 +29,13 @@ func TestConfigWithDefaults(t *testing.T) {
 	if got.RetryDelay != defaultRetryDelay {
 		t.Errorf("RetryDelay = %s, want %s", got.RetryDelay, defaultRetryDelay)
 	}
+	if got.ExecutionBudget != defaultExecutionBudget {
+		t.Errorf(
+			"ExecutionBudget = %s, want %s",
+			got.ExecutionBudget,
+			defaultExecutionBudget,
+		)
+	}
 }
 
 func TestConfigWithDefaultsKeepsExplicitValues(t *testing.T) {
@@ -39,6 +46,7 @@ func TestConfigWithDefaultsKeepsExplicitValues(t *testing.T) {
 		FetchWait:       time.Second,
 		RPCTimeout:      2 * time.Second,
 		RetryDelay:      3 * time.Second,
+		ExecutionBudget: 5 * time.Second,
 	}
 
 	got := input.withDefaults()

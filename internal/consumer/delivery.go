@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go/jetstream"
@@ -33,6 +34,8 @@ func (c *Consumer) handleDelivery(
 	ctx context.Context,
 	msg jetstream.Msg,
 ) error {
+	fetchedAt := time.Now()
+
 	jobID, ok := decodeJobMessage(msg)
 	if !ok {
 		// Mensaje envenenado: Term detiene la redelivery. No hay DLQ todavía.
@@ -67,7 +70,7 @@ func (c *Consumer) handleDelivery(
 			return c.retryLater(msg)
 		}
 
-		return c.executeGranted(ctx, msg, acquired)
+		return c.executeGranted(ctx, msg, acquired, fetchedAt)
 
 	case pb.AcquireJobDecision_ACQUIRE_JOB_DECISION_RETRY_LATER:
 		return c.retryLater(msg)
@@ -165,6 +168,7 @@ func (c *Consumer) executeGranted(
 	ctx context.Context,
 	msg jetstream.Msg,
 	acquired *pb.AcquireJobResponse,
+	fetchedAt time.Time,
 ) error {
 	c.busy.Store(true)
 	defer c.busy.Store(false)
@@ -172,6 +176,22 @@ func (c *Consumer) executeGranted(
 	assignment := acquired.GetAssignment()
 	jobID := assignment.GetJobId()
 	ref := leaseRef(acquired.GetLease())
+
+	execDeadline, ok := c.executionDeadline(
+		fetchedAt,
+		acquired.GetLease(),
+	)
+	if !ok {
+		// Sin presupuesto para ejecutar y finalizar con holgura: no se
+		// arranca el executor ni se confirma la entrega. El Reaper podrá
+		// recuperar el job cuando venza el lease.
+		log.Printf(
+			"consumer: insufficient lease budget for job %s (remaining=%dms)",
+			jobID,
+			acquired.GetLease().GetRemainingMs(),
+		)
+		return nil
+	}
 
 	// La transición a RUNNING debe ser aceptada por el coordinador antes de
 	// ejecutar. StartJob es unary precisamente para tener esa confirmación.
@@ -198,9 +218,12 @@ func (c *Consumer) executeGranted(
 		Input: assignment.GetInput(),
 	}
 
-	result, execErr := c.executor.Execute(ctx, task, func(uint32) error {
+	execCtx, cancelExec := context.WithDeadline(ctx, execDeadline)
+	defer cancelExec()
+
+	result, execErr := c.executor.Execute(execCtx, task, func(uint32) error {
 		// El progreso se enviará por el stream Connect en una etapa posterior.
-		return ctx.Err()
+		return execCtx.Err()
 	})
 
 	// Interrupción: no es un fallo definitivo del job. Sin FailJob y sin ACK.
