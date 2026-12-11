@@ -395,16 +395,15 @@ func TestAcquireJobCapabilityMismatch(t *testing.T) {
 	)
 	j := createTestJob(t, jobs, job.TypeSimulation)
 
-	_, err := server.AcquireJob(
+	resp, err := server.AcquireJob(
 		context.Background(),
 		acquireRequest(j.ID, "desktop-01", "req-1"),
 	)
-	if status.Code(err) != codes.FailedPrecondition {
-		t.Fatalf(
-			"code = %s, want %s",
-			status.Code(err),
-			codes.FailedPrecondition,
-		)
+	if err != nil {
+		t.Fatalf("AcquireJob() error: %v", err)
+	}
+	if got := resp.GetDecision(); got != pb.AcquireJobDecision_ACQUIRE_JOB_DECISION_RETRY_LATER {
+		t.Fatalf("decision = %s, want RETRY_LATER", got)
 	}
 }
 

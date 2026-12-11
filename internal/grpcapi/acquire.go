@@ -60,12 +60,13 @@ func (s *Server) AcquireJob(
 	// La compatibilidad se evalúa sobre el job almacenado en el
 	// coordinador, no sobre el mensaje recibido de JetStream. Los jobs
 	// terminales se informan como terminales sin exigir compatibilidad.
+	//
+	// Un worker incompatible no es un error RPC: no puede ejecutar este
+	// job, pero otro worker del grupo sí. Se responde RETRY_LATER para
+	// que la entrega no se descarte y el siguiente worker pueda intentarlo.
 	if !stored.State.IsTerminal() &&
 		!workerSupports(registered, stored.Type) {
-		return nil, status.Error(
-			codes.FailedPrecondition,
-			"worker does not support job type",
-		)
+		return retryLater(), nil
 	}
 
 	acquired, err := s.jobs.AcquireWithLease(
