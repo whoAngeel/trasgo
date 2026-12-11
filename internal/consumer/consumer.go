@@ -194,6 +194,35 @@ func Open(ctx context.Context, config Config) (*Consumer, error) {
 	return c, nil
 }
 
+// Run consume entregas hasta que ctx se cancele.
+//
+// Es un pull consumer: cada iteración pide como mucho un mensaje y espera
+// FetchWait. Un fetch vacío (sin mensajes antes del timeout) no es un error;
+// solo un fallo real del broker corta el bucle.
+func (c *Consumer) Run(ctx context.Context) error {
+	for ctx.Err() == nil {
+		batch, err := c.broker.Fetch(
+			1,
+			jetstream.FetchMaxWait(c.config.FetchWait),
+		)
+		if err != nil {
+			return fmt.Errorf("fetch job: %w", err)
+		}
+
+		for msg := range batch.Messages() {
+			if err := c.handleDelivery(ctx, msg); err != nil {
+				return err
+			}
+		}
+
+		if err := batch.Error(); err != nil {
+			return fmt.Errorf("fetch batch: %w", err)
+		}
+	}
+
+	return ctx.Err()
+}
+
 // Close libera las conexiones abiertas por Open. Es seguro llamarlo varias
 // veces: las conexiones se cierran una sola vez.
 func (c *Consumer) Close() error {
