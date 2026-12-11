@@ -3,15 +3,22 @@ package consumer
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log"
 	"strconv"
+	"strings"
 
 	"github.com/nats-io/nats.go/jetstream"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	pb "github.com/whoAngeel/worker/gen/worker/v1"
 	"github.com/whoAngeel/worker/internal/executor"
 	"github.com/whoAngeel/worker/internal/messaging"
 )
+
+const acquireAttempts = 3
 
 // handleDelivery resuelve una entrega del broker.
 //
@@ -24,6 +31,7 @@ func (c *Consumer) handleDelivery(
 ) error {
 	jobID, ok := decodeJobMessage(msg)
 	if !ok {
+		// Mensaje envenenado: Term detiene la redelivery. No hay DLQ todavía.
 		return msg.Term()
 	}
 
@@ -32,11 +40,36 @@ func (c *Consumer) handleDelivery(
 		return err
 	}
 	if acquired == nil {
-		// La entrega ya quedó resuelta (ACK o NAK).
+		// La entrega ya quedó resuelta (NAK) o debe permanecer sin confirmar.
 		return nil
 	}
 
-	return c.execute(ctx, msg, jobID, acquired)
+	switch acquired.GetDecision() {
+	case pb.AcquireJobDecision_ACQUIRE_JOB_DECISION_GRANTED:
+		if err := validateGranted(
+			acquired,
+			jobID,
+			c.config.WorkerID,
+		); err != nil {
+			log.Printf(
+				"consumer: invalid granted response for job %s: %v",
+				jobID,
+				err,
+			)
+			return c.retryLater(msg)
+		}
+
+		return c.executeGranted(ctx, msg, acquired)
+
+	case pb.AcquireJobDecision_ACQUIRE_JOB_DECISION_RETRY_LATER:
+		return c.retryLater(msg)
+
+	case pb.AcquireJobDecision_ACQUIRE_JOB_DECISION_ALREADY_TERMINAL:
+		return c.acknowledge(ctx, msg)
+
+	default:
+		return errors.New("unexpected acquisition decision")
+	}
 }
 
 func decodeJobMessage(msg jetstream.Msg) (string, bool) {
@@ -45,7 +78,7 @@ func decodeJobMessage(msg jetstream.Msg) (string, bool) {
 		log.Printf("consumer: invalid job message: %v", err)
 		return "", false
 	}
-	if payload.JobID == "" {
+	if strings.TrimSpace(payload.JobID) == "" {
 		log.Println("consumer: job message without job_id")
 		return "", false
 	}
@@ -53,55 +86,153 @@ func decodeJobMessage(msg jetstream.Msg) (string, bool) {
 	return payload.JobID, true
 }
 
+// acquire solicita el job al coordinador y clasifica los errores de la
+// adquisición. Devuelve (nil, nil) cuando la entrega no debe confirmarse ni
+// reentregarse (job inexistente), y (nil, error) cuando ya se resolvió con un
+// NAK o cuando hay que detener el bucle.
 func (c *Consumer) acquire(
 	ctx context.Context,
 	msg jetstream.Msg,
 	jobID string,
 ) (*pb.AcquireJobResponse, error) {
-	rpcCtx, cancel := context.WithTimeout(ctx, c.config.RPCTimeout)
-	acquired, err := c.coordinator.AcquireJob(
-		rpcCtx,
-		&pb.AcquireJobRequest{
-			JobId:     jobID,
-			WorkerId:  c.config.WorkerID,
-			RequestId: c.requestID(msg, jobID),
-		},
-	)
-	cancel()
+	requestID := c.requestID(msg, jobID)
 
-	if err != nil {
+	for attempt := 1; attempt <= acquireAttempts; attempt++ {
+		rpcCtx, cancel := context.WithTimeout(ctx, c.config.RPCTimeout)
+		acquired, err := c.coordinator.AcquireJob(
+			rpcCtx,
+			&pb.AcquireJobRequest{
+				JobId:     jobID,
+				WorkerId:  c.config.WorkerID,
+				RequestId: requestID,
+			},
+		)
+		cancel()
+
+		if err == nil {
+			if acquired == nil {
+				log.Printf(
+					"consumer: coordinator returned no response for job %s",
+					jobID,
+				)
+				return nil, c.retryLater(msg)
+			}
+			return acquired, nil
+		}
+
 		if ctx.Err() != nil {
+			// Cancelación del proceso: salir sin ACK.
 			return nil, ctx.Err()
 		}
 
-		log.Printf("consumer: acquire job %s: %v", jobID, err)
-		return nil, c.retryLater(msg)
+		switch status.Code(err) {
+		case codes.DeadlineExceeded:
+			// La adquisición es idempotente por RequestID: reintentar es seguro.
+			log.Printf(
+				"consumer: acquire job %s timed out (attempt %d/%d)",
+				jobID,
+				attempt,
+				acquireAttempts,
+			)
+			continue
+
+		case codes.NotFound:
+			// El job no existe en el coordinador. No confirmar: se deja la
+			// entrega pendiente para reconciliación.
+			log.Printf(
+				"consumer: job %s not found; leaving delivery unconfirmed",
+				jobID,
+			)
+			return nil, nil
+
+		case codes.Unavailable:
+			log.Printf(
+				"consumer: coordinator unavailable for job %s: %v",
+				jobID,
+				err,
+			)
+			return nil, c.retryLater(msg)
+
+		default:
+			log.Printf("consumer: acquire job %s: %v", jobID, err)
+			return nil, c.retryLater(msg)
+		}
 	}
 
-	switch acquired.GetDecision() {
-	case pb.AcquireJobDecision_ACQUIRE_JOB_DECISION_GRANTED:
-		return acquired, nil
-
-	case pb.AcquireJobDecision_ACQUIRE_JOB_DECISION_ALREADY_TERMINAL:
-		// El resultado ya está registrado: confirmar sin reejecutar.
-		log.Printf(
-			"consumer: job %s already terminal; acknowledging delivery",
-			jobID,
-		)
-		return nil, msg.Ack()
-
-	default:
-		// RETRY_LATER (o decisión desconocida): reentregar con retraso.
-		return nil, c.retryLater(msg)
-	}
+	log.Printf(
+		"consumer: acquire job %s exhausted %d attempts",
+		jobID,
+		acquireAttempts,
+	)
+	return nil, c.retryLater(msg)
 }
 
-func (c *Consumer) execute(
+// validateGranted comprueba que una respuesta GRANTED sea utilizable: el
+// assignment debe corresponder al job solicitado y el lease debe traer una
+// autorización completa con presupuesto restante.
+func validateGranted(
+	resp *pb.AcquireJobResponse,
+	jobID string,
+	workerID string,
+) error {
+	if resp == nil {
+		return errors.New("granted response is nil")
+	}
+
+	assignment := resp.GetAssignment()
+	if assignment == nil {
+		return errors.New("granted response missing assignment")
+	}
+	if assignment.GetJobId() != jobID {
+		return fmt.Errorf(
+			"assignment job_id %q does not match %q",
+			assignment.GetJobId(),
+			jobID,
+		)
+	}
+	if strings.TrimSpace(assignment.GetJobType()) == "" {
+		return errors.New("assignment missing job_type")
+	}
+
+	lease := resp.GetLease()
+	if lease == nil {
+		return errors.New("granted response missing lease")
+	}
+
+	ref := lease.GetRef()
+	if ref == nil {
+		return errors.New("lease missing ref")
+	}
+	if ref.GetWorkerId() != workerID {
+		return fmt.Errorf(
+			"lease worker_id %q does not match %q",
+			ref.GetWorkerId(),
+			workerID,
+		)
+	}
+	if strings.TrimSpace(ref.GetToken()) == "" {
+		return errors.New("lease missing token")
+	}
+	if ref.GetAttempt() == 0 {
+		return errors.New("lease attempt must be positive")
+	}
+	if lease.GetExpiresAtUnixMs() <= 0 {
+		return errors.New("lease expiry is missing")
+	}
+	if lease.GetRemainingMs() == 0 {
+		return errors.New("lease has no remaining budget")
+	}
+
+	return nil
+}
+
+func (c *Consumer) executeGranted(
 	ctx context.Context,
 	msg jetstream.Msg,
-	jobID string,
 	acquired *pb.AcquireJobResponse,
 ) error {
+	assignment := acquired.GetAssignment()
+	jobID := assignment.GetJobId()
 	ref := leaseRef(acquired.GetLease())
 
 	// La transición a RUNNING debe ser aceptada por el coordinador antes de
@@ -121,7 +252,6 @@ func (c *Consumer) execute(
 		return c.retryLater(msg)
 	}
 
-	assignment := acquired.GetAssignment()
 	task := executor.Task{
 		ID:    assignment.GetJobId(),
 		Type:  assignment.GetJobType(),
@@ -169,7 +299,7 @@ func (c *Consumer) complete(
 		return c.retryLater(msg)
 	}
 
-	return c.confirm(ctx, msg)
+	return c.acknowledge(ctx, msg)
 }
 
 func (c *Consumer) fail(
@@ -196,11 +326,11 @@ func (c *Consumer) fail(
 		return c.retryLater(msg)
 	}
 
-	return c.confirm(ctx, msg)
+	return c.acknowledge(ctx, msg)
 }
 
-// confirm cierra la entrega una vez que el coordinador registró el resultado.
-func (c *Consumer) confirm(
+// acknowledge confirma la entrega una vez que el resultado quedó registrado.
+func (c *Consumer) acknowledge(
 	ctx context.Context,
 	msg jetstream.Msg,
 ) error {
