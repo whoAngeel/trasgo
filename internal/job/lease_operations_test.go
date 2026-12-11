@@ -130,8 +130,7 @@ func TestRenewValidLease(t *testing.T) {
 
 	renewed, err := store.RenewLease(
 		acquired.ID,
-		"desktop-01",
-		acquired.LeaseToken,
+		leaseRef(acquired),
 		60*time.Second,
 	)
 	if err != nil {
@@ -171,8 +170,7 @@ func TestRenewKeepsAttempt(t *testing.T) {
 
 	renewed, err := store.RenewLease(
 		acquired.ID,
-		"desktop-01",
-		acquired.LeaseToken,
+		leaseRef(acquired),
 		30*time.Second,
 	)
 	if err != nil {
@@ -206,10 +204,12 @@ func TestRenewWrongToken(t *testing.T) {
 	)
 
 	for _, token := range []string{"wrong-token", ""} {
+		ref := leaseRef(acquired)
+		ref.Token = token
+
 		if _, err := store.RenewLease(
 			acquired.ID,
-			"desktop-01",
-			token,
+			ref,
 			30*time.Second,
 		); !errors.Is(err, ErrLeaseMismatch) {
 			t.Fatalf(
@@ -235,10 +235,12 @@ func TestRenewWrongWorker(t *testing.T) {
 		t, store, "desktop-01", 30*time.Second,
 	)
 
+	ref := leaseRef(acquired)
+	ref.WorkerID = "intruder"
+
 	if _, err := store.RenewLease(
 		acquired.ID,
-		"intruder",
-		acquired.LeaseToken,
+		ref,
 		30*time.Second,
 	); !errors.Is(err, ErrWorkerMismatch) {
 		t.Fatalf(
@@ -266,8 +268,7 @@ func TestRenewExpiredLease(t *testing.T) {
 
 	if _, err := store.RenewLease(
 		acquired.ID,
-		"desktop-01",
-		acquired.LeaseToken,
+		leaseRef(acquired),
 		30*time.Second,
 	); !errors.Is(err, ErrLeaseExpired) {
 		t.Fatalf(
@@ -295,8 +296,7 @@ func TestRenewAtExactExpiration(t *testing.T) {
 
 	if _, err := store.RenewLease(
 		acquired.ID,
-		"desktop-01",
-		acquired.LeaseToken,
+		leaseRef(acquired),
 		30*time.Second,
 	); !errors.Is(err, ErrLeaseExpired) {
 		t.Fatalf(
@@ -450,10 +450,21 @@ func TestReacquireExpiredJob(t *testing.T) {
 		)
 	}
 
+	staleRef := leaseRef(first)
 	_, err = store.RenewLease(
 		first.ID,
-		"desktop-01",
-		firstToken,
+		staleRef,
+		30*time.Second,
+	)
+	if !errors.Is(err, ErrStaleAttempt) {
+		t.Fatalf("expected ErrStaleAttempt, got %v", err)
+	}
+
+	wrongTokenRef := leaseRef(second)
+	wrongTokenRef.Token = firstToken
+	_, err = store.RenewLease(
+		first.ID,
+		wrongTokenRef,
 		30*time.Second,
 	)
 	if !errors.Is(err, ErrLeaseMismatch) {

@@ -17,6 +17,8 @@ service WorkerService {
 
   rpc AcquireJob(AcquireJobRequest) returns (AcquireJobResponse);
 
+  rpc StartJob(StartJobRequest) returns (StartJobResponse);
+
   rpc RenewLease(RenewLeaseRequest) returns (RenewLeaseResponse);
 
   rpc CompleteJob(CompleteJobRequest) returns (CompleteJobResponse);
@@ -156,6 +158,15 @@ message JobLease{
     int64 expires_at_unix_ms = 2;
     uint32 ttl_seconds = 3;
     uint64 remaining_ms = 4;
+}
+
+message StartJobRequest {
+    string job_id = 1;
+    LeaseRef lease = 2;
+}
+
+message StartJobResponse {
+    string job_id = 1;
 }
 
 message RenewLeaseRequest {

@@ -92,10 +92,7 @@ func (s *Server) AcquireJob(
 			JobType: string(acquired.Type),
 			Input:   acquired.Input,
 		},
-		Lease: toProtoLease(
-			acquired,
-			s.config.LeaseTTL,
-		),
+		Lease: s.toProtoLease(acquired),
 	}, nil
 }
 

@@ -487,8 +487,7 @@ func (s *Store) ListPending() []Job {
 
 func (s *Store) RenewLease(
 	jobID string,
-	workerID string,
-	token string,
+	ref LeaseRef,
 	ttl time.Duration,
 ) (Job, error) {
 	if ttl <= 0 {
@@ -508,9 +507,7 @@ func (s *Store) RenewLease(
 
 	now := s.now()
 
-	if err := validateLeaseToken(
-		j, workerID, token, now,
-	); err != nil {
+	if err := validateLease(j, ref, now); err != nil {
 		return Job{}, err
 	}
 

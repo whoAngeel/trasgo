@@ -433,8 +433,7 @@ func TestReapExpiredLeaseAfterRenewal(t *testing.T) {
 
 	renewed, err := store.RenewLease(
 		leased.ID,
-		"desktop-01",
-		leased.LeaseToken,
+		leaseRef(leased),
 		30*time.Second,
 	)
 	if err != nil {

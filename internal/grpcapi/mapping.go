@@ -3,6 +3,7 @@ package grpcapi
 import (
 	"errors"
 	"log"
+	"strings"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -12,10 +13,36 @@ import (
 	"github.com/whoAngeel/worker/internal/job"
 )
 
-func toProtoLease(
-	j job.Job,
-	leaseTTL time.Duration,
-) *pb.JobLease {
+// toJobLeaseRef valida un LeaseRef de protobuf y lo convierte al dominio.
+func toJobLeaseRef(
+	lease *pb.LeaseRef,
+) (job.LeaseRef, error) {
+	if lease == nil {
+		return job.LeaseRef{}, status.Error(
+			codes.InvalidArgument,
+			"lease is required",
+		)
+	}
+
+	workerID := strings.TrimSpace(lease.GetWorkerId())
+	token := strings.TrimSpace(lease.GetToken())
+	attempt := lease.GetAttempt()
+
+	if workerID == "" || token == "" || attempt == 0 {
+		return job.LeaseRef{}, status.Error(
+			codes.InvalidArgument,
+			"lease.worker_id, lease.token and lease.attempt are required",
+		)
+	}
+
+	return job.LeaseRef{
+		WorkerID: workerID,
+		Attempt:  attempt,
+		Token:    token,
+	}, nil
+}
+
+func (s *Server) toProtoLease(j job.Job) *pb.JobLease {
 	remaining := time.Until(j.LeaseExpiresAt)
 	if remaining < 0 {
 		remaining = 0
@@ -28,7 +55,7 @@ func toProtoLease(
 			Token:    j.LeaseToken,
 		},
 		ExpiresAtUnixMs: j.LeaseExpiresAt.UnixMilli(),
-		TtlSeconds:      uint32(leaseTTL / time.Second),
+		TtlSeconds:      uint32(s.config.LeaseTTL / time.Second),
 		RemainingMs:     uint64(remaining.Milliseconds()),
 	}
 }

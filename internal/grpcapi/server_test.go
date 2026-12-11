@@ -460,6 +460,8 @@ func TestAcquireJobNotFound(t *testing.T) {
 }
 
 func TestToProtoLeaseRemainingBudget(t *testing.T) {
+	server, _, _ := newTestServer(t)
+
 	expires := time.Now().Add(10 * time.Second)
 
 	j := job.Job{
@@ -469,7 +471,7 @@ func TestToProtoLeaseRemainingBudget(t *testing.T) {
 		LeaseExpiresAt: expires,
 	}
 
-	lease := toProtoLease(j, 30*time.Second)
+	lease := server.toProtoLease(j)
 
 	if lease.GetRef().GetWorkerId() != "desktop-01" {
 		t.Errorf(
@@ -509,7 +511,7 @@ func TestToProtoLeaseRemainingBudget(t *testing.T) {
 
 	j.LeaseExpiresAt = time.Now().Add(-time.Second)
 
-	expired := toProtoLease(j, 30*time.Second)
+	expired := server.toProtoLease(j)
 	if expired.GetRemainingMs() != 0 {
 		t.Errorf(
 			"RemainingMs expirado = %d, want 0",

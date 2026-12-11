@@ -41,28 +41,6 @@ func validateLease(
 	return nil
 }
 
-// validateLeaseToken valida una renovación basada solo en worker y token.
-func validateLeaseToken(
-	j Job,
-	workerID string,
-	token string,
-	now time.Time,
-) error {
-	if j.WorkerID != workerID {
-		return ErrWorkerMismatch
-	}
-
-	if token == "" || j.LeaseToken != token {
-		return ErrLeaseMismatch
-	}
-
-	if !now.Before(j.LeaseExpiresAt) {
-		return ErrLeaseExpired
-	}
-
-	return nil
-}
-
 func payloadDigest(value string) string {
 	sum := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(sum[:])
