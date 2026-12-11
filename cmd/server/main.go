@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
-	"io"
 	"log"
 	"net"
 	"net/http"
@@ -18,56 +16,29 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/whoAngeel/worker/gen/worker/v1"
+	"github.com/whoAngeel/worker/internal/grpcapi"
 	"github.com/whoAngeel/worker/internal/httpapi"
 	"github.com/whoAngeel/worker/internal/job"
-	"github.com/whoAngeel/worker/internal/scheduler"
 	"github.com/whoAngeel/worker/internal/worker"
 )
 
-const simulateUnresponsiveServer = false
+const (
+	workerTTL         = 30 * time.Second
+	jobLeaseTTL       = 30 * time.Second
+	leaseReapInterval = 5 * time.Second
+	maxLeaseAttempts  = uint64(3)
+)
 
+// workerServer compone los RPC del coordinador.
+//
+// Los RPC de contrato nuevo (Connect, AcquireJob, StartJob, RenewLease,
+// CompleteJob, FailJob) los aporta *grpcapi.Server. Este tipo añade los RPC
+// administrativos del worker (Ping, RegisterWorker, Heartbeat, GetWorker).
 type workerServer struct {
-	pb.UnimplementedWorkerServiceServer
-	registry  *worker.Registry
-	scheduler *scheduler.Scheduler
-	jobs      *job.Store
-}
+	*grpcapi.Server
 
-func (s *workerServer) dispatchJob(
-	stream pb.WorkerService_ConnectServer,
-	workerID string,
-) error {
-	assigned, ok, err := s.scheduler.TryAssign(workerID)
-
-	if err != nil {
-		log.Printf("Scheduler error: %v", err)
-		return status.Error(
-			codes.Internal,
-			"job assignment failed",
-		)
-	}
-
-	if !ok {
-		return nil
-	}
-
-	msg := &pb.CoordinatorMessage{
-		Payload: &pb.CoordinatorMessage_JobAssignment{
-			JobAssignment: &pb.JobAssignment{
-				JobId:   assigned.ID,
-				JobType: string(assigned.Type),
-				Input:   assigned.Input,
-			},
-		},
-	}
-
-	if err := stream.Send(msg); err != nil {
-		log.Printf("Assignment delivery uncertain: job=%s, errors%v", assigned.ID, err)
-		return err
-	}
-
-	log.Printf("job assignment sent; job=%s worker=%s", assigned.ID, workerID)
-	return nil
+	registry *worker.Registry
+	jobs     *job.Store
 }
 
 func (s *workerServer) Ping(
@@ -82,14 +53,6 @@ func (s *workerServer) Ping(
 	}
 
 	log.Printf("Ping received from: %s, Hostname: %s", req.GetWorkerId(), req.GetHostname())
-
-	// select {
-	// case <-ctx.Done():
-	// 	log.Printf("Operation cancelled: %v", ctx.Err())
-	// 	return nil, status.FromContextError(ctx.Err()).Err()
-	// case <-time.After(5 * time.Second):
-	// 	log.Println("Operation completed")
-	// }
 
 	return &pb.PingResponse{
 		Message:    "pong",
@@ -223,7 +186,7 @@ func (s *workerServer) GetWorker(
 		)
 	}
 
-	state := w.EffectiveState(time.Now(), 30*time.Second)
+	state := w.EffectiveState(time.Now(), workerTTL)
 
 	return &pb.GetWorkerResponse{
 		WorkerId:     w.ID,
@@ -235,166 +198,6 @@ func (s *workerServer) GetWorker(
 		RegisteredAt: w.RegisteredAt.Unix(),
 		LastSeen:     w.LastSeen.Unix(),
 	}, nil
-}
-
-func toStatusError(err error) error {
-	switch {
-	case err == nil:
-		return nil
-
-	case errors.Is(err, job.ErrNotFound):
-		return status.Error(codes.NotFound, err.Error())
-
-	case errors.Is(err, job.ErrWorkerMismatch):
-		return status.Error(codes.PermissionDenied, err.Error())
-
-	case errors.Is(err, job.ErrInvalidTransition),
-		errors.Is(err, job.ErrWorkerBusy):
-		return status.Error(codes.FailedPrecondition, err.Error())
-
-	case errors.Is(err, job.ErrInvalidProgress),
-		errors.Is(err, job.ErrInvalidJob):
-		return status.Error(codes.InvalidArgument, err.Error())
-
-	default:
-		log.Printf("Internal job error: %v", err)
-		return status.Error(codes.Internal, "internal job error")
-	}
-}
-
-func (s *workerServer) handleJobStarted(
-	workerID string,
-	started *pb.JobStarted,
-) error {
-	if _, err := s.jobs.Start(started.GetJobId(), workerID); err != nil {
-		return toStatusError(err)
-	}
-
-	log.Printf("job started: job=%s worker=%s", started.GetJobId(), workerID)
-	return nil
-}
-
-func (s *workerServer) handleJobProgress(
-	workerID string,
-	progress *pb.JobProgress,
-) error {
-	if _, err := s.jobs.UpdateProgress(
-		progress.GetJobId(), workerID, progress.GetPercent(),
-	); err != nil {
-		return toStatusError(err)
-	}
-
-	log.Printf(
-		"job progress: job=%s worker=%s percent=%d",
-		progress.GetJobId(), workerID, progress.GetPercent(),
-	)
-	return nil
-}
-
-func (s *workerServer) handleJobResult(
-	workerID string,
-	result *pb.JobResult,
-) error {
-	switch outcome := result.GetOutcome().(type) {
-	case *pb.JobResult_Result:
-		if _, err := s.jobs.Complete(
-			result.GetJobId(), workerID, outcome.Result,
-		); err != nil {
-			return toStatusError(err)
-		}
-	case *pb.JobResult_Error:
-		if _, err := s.jobs.Fail(
-			result.GetJobId(), workerID, outcome.Error,
-		); err != nil {
-			return toStatusError(err)
-		}
-	case nil:
-		return status.Error(
-			codes.InvalidArgument, "job_result outcome is required",
-		)
-	default:
-		return status.Error(
-			codes.InvalidArgument, "unsupported job_result outcome",
-		)
-	}
-
-	log.Printf("job result: job=%s worker=%s", result.GetJobId(), workerID)
-	return nil
-}
-
-func (s *workerServer) Connect(stream pb.WorkerService_ConnectServer) error {
-	log.Println("Worker stream opened")
-	defer log.Println("Worker stream closed")
-
-	var streamWorkerID string
-
-	for {
-		msg, err := stream.Recv()
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-
-		workerID := strings.TrimSpace(msg.GetWorkerId())
-		if workerID == "" {
-			return status.Error(codes.InvalidArgument, "worker_id is required")
-		}
-
-		if streamWorkerID == "" {
-			streamWorkerID = workerID
-		}
-
-		if streamWorkerID != workerID {
-			return status.Error(codes.PermissionDenied, "worker identity cannot change during stream")
-		}
-
-		switch payload := msg.GetPayload().(type) {
-		case *pb.WorkerMessage_Heartbeat:
-			heartbeat := payload.Heartbeat
-			if heartbeat.GetWorkerId() != workerID {
-				return status.Error(
-					codes.InvalidArgument, "worker identity mismatch",
-				)
-			}
-
-			response, err := s.Heartbeat(stream.Context(), heartbeat)
-			if err != nil {
-				return err
-			}
-
-			if err := stream.Send(&pb.CoordinatorMessage{
-				Payload: &pb.CoordinatorMessage_HeartbeatAck{
-					HeartbeatAck: response,
-				},
-			}); err != nil {
-				return err
-			}
-
-			if err := s.dispatchJob(stream, workerID); err != nil {
-				return err
-			}
-
-		case *pb.WorkerMessage_JobStarted:
-			if err := s.handleJobStarted(workerID, payload.JobStarted); err != nil {
-				return err
-			}
-
-		case *pb.WorkerMessage_JobProgress:
-			if err := s.handleJobProgress(workerID, payload.JobProgress); err != nil {
-				return err
-			}
-
-		case *pb.WorkerMessage_JobResult:
-			if err := s.handleJobResult(workerID, payload.JobResult); err != nil {
-				return err
-			}
-
-		default:
-			return status.Error(codes.InvalidArgument, "unsupported message")
-		}
-	}
 }
 
 func main() {
@@ -410,7 +213,7 @@ func main() {
 	router := httpapi.New(
 		jobStore,
 		registry,
-		30*time.Second,
+		workerTTL,
 	)
 	httpServer := &http.Server{
 		Addr:              "127.0.0.1:3051",
@@ -429,15 +232,29 @@ func main() {
 	)
 	defer stop()
 
-	jobScheduler := scheduler.New(
-		jobStore, registry, 30*time.Second,
-	)
+	api := grpcapi.New(jobStore, registry, grpcapi.Config{
+		WorkerTTL: workerTTL,
+		LeaseTTL:  jobLeaseTTL,
+	})
 
 	pb.RegisterWorkerServiceServer(server, &workerServer{
-		registry:  registry,
-		scheduler: jobScheduler,
-		jobs:      jobStore,
+		Server:   api,
+		registry: registry,
+		jobs:     jobStore,
 	})
+
+	// El reaper recupera los leases vencidos. Es el único mecanismo de
+	// redistribución: el stream ya no entrega trabajos.
+	go func() {
+		if err := job.RunLeaseReaper(
+			ctx,
+			jobStore,
+			leaseReapInterval,
+			maxLeaseAttempts,
+		); err != nil {
+			log.Printf("Lease reaper stopped: %v", err)
+		}
+	}()
 
 	log.Println("Worker server is running on 127.0.0.1:50051")
 
@@ -447,7 +264,4 @@ func main() {
 		log.Printf("Coordinator failed :%v", err)
 		os.Exit(1)
 	}
-	// if err := server.Serve(listener); err != nil {
-	// 	log.Fatal(err)
-	// }
 }
