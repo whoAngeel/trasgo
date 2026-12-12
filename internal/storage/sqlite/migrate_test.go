@@ -2,27 +2,89 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"testing"
 	"time"
 )
 
-func TestOpenAndMigrate(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+func openTestDB(t *testing.T) *sql.DB {
+	t.Helper()
 
-	db, err := Open(ctx, filepath.Join(t.TempDir(), "test.db"))
+	path := filepath.Join(t.TempDir(), "test.db")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+
+	db, err := Open(ctx, path)
 	if err != nil {
 		t.Fatalf("Open() error = %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
+	return db
+}
+
+func TestMigrate(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+
 	if err := Migrate(ctx, db); err != nil {
 		t.Fatalf("Migrate() error = %v", err)
 	}
-	// La migración debe ser idempotente.
+
+	var name string
+	if err := db.QueryRowContext(
+		ctx,
+		"SELECT name FROM sqlite_master WHERE type='table' AND name='jobs'",
+	).Scan(&name); err != nil {
+		t.Fatalf("tabla jobs ausente: %v", err)
+	}
+
+	for _, index := range []string{
+		"jobs_one_active_per_worker",
+		"jobs_pending_fifo",
+		"jobs_expired_leases",
+		"jobs_state_created_at",
+	} {
+		var got string
+		if err := db.QueryRowContext(
+			ctx,
+			"SELECT name FROM sqlite_master WHERE type='index' AND name=?",
+			index,
+		).Scan(&got); err != nil {
+			t.Fatalf("índice %s ausente: %v", index, err)
+		}
+	}
+}
+
+func TestMigrateIdempotent(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+
 	if err := Migrate(ctx, db); err != nil {
-		t.Fatalf("Migrate() idempotente error = %v", err)
+		t.Fatalf("primer Migrate() error = %v", err)
+	}
+	if err := Migrate(ctx, db); err != nil {
+		t.Fatalf("segundo Migrate() error = %v", err)
+	}
+
+	// El esquema sigue utilizable tras reaplicar migraciones.
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO jobs (id, type, input, created_at, updated_at)
+		VALUES ('idem', 'simulation', 'in', 0, 0)`); err != nil {
+		t.Fatalf("insert tras re-migrar: %v", err)
+	}
+}
+
+// TestSchemaConstraints valida las garantías que aporta el propio esquema,
+// independientemente del código Go.
+func TestSchemaConstraints(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+
+	if err := Migrate(ctx, db); err != nil {
+		t.Fatalf("Migrate() error = %v", err)
 	}
 
 	insertActive := func(id, state, worker string) error {
@@ -32,8 +94,8 @@ func TestOpenAndMigrate(t *testing.T) {
 				lease_token, lease_expires_at, acquire_request_id,
 				created_at, updated_at
 			) VALUES (?, 'simulation', 'input', ?, ?, 1,
-				'token', 1000, 'request', 0, 0)
-		`, id, state, worker)
+				'token', 1000, 'request', 0, 0)`,
+			id, state, worker)
 		return err
 	}
 
@@ -52,11 +114,10 @@ func TestOpenAndMigrate(t *testing.T) {
 	}
 
 	// CHECK: un job activo sin lease es inválido.
-	_, err = db.ExecContext(ctx, `
+	_, err := db.ExecContext(ctx, `
 		INSERT INTO jobs (
 			id, type, input, state, worker_id, created_at, updated_at
-		) VALUES ('job-4', 'simulation', 'input', 'running', 'desktop-03', 0, 0)
-	`)
+		) VALUES ('job-4', 'simulation', 'input', 'running', 'desktop-03', 0, 0)`)
 	if err == nil {
 		t.Fatal("el CHECK debió rechazar un job running sin lease")
 	}
@@ -66,8 +127,7 @@ func TestOpenAndMigrate(t *testing.T) {
 		INSERT INTO jobs (
 			id, type, input, state, progress, result,
 			created_at, updated_at, finished_at
-		) VALUES ('job-5', 'simulation', 'input', 'completed', 100, 'ok', 0, 0, 0)
-	`)
+		) VALUES ('job-5', 'simulation', 'input', 'completed', 100, 'ok', 0, 0, 0)`)
 	if err != nil {
 		t.Fatalf("insert job terminal: %v", err)
 	}
@@ -75,8 +135,7 @@ func TestOpenAndMigrate(t *testing.T) {
 	// El tipo debe pertenecer al conjunto permitido.
 	_, err = db.ExecContext(ctx, `
 		INSERT INTO jobs (id, type, input, created_at, updated_at)
-		VALUES ('job-6', 'unknown', 'input', 0, 0)
-	`)
+		VALUES ('job-6', 'unknown', 'input', 0, 0)`)
 	if err == nil {
 		t.Fatal("el CHECK debió rechazar un type desconocido")
 	}

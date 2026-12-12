@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sync/errgroup"
+
 	"github.com/whoAngeel/worker/internal/job"
 )
 
@@ -45,7 +47,7 @@ func newPendingJob(t *testing.T, createdAtMs int64) job.Job {
 	return j
 }
 
-func TestJobStoreCreateAndGet(t *testing.T) {
+func TestCreateJob(t *testing.T) {
 	store, _ := newJobStoreTest(t)
 	ctx := context.Background()
 
@@ -86,7 +88,7 @@ func TestJobStoreCreateAndGet(t *testing.T) {
 	}
 }
 
-func TestJobStoreCreateDuplicate(t *testing.T) {
+func TestCreateDuplicateJob(t *testing.T) {
 	store, _ := newJobStoreTest(t)
 	ctx := context.Background()
 
@@ -100,7 +102,7 @@ func TestJobStoreCreateDuplicate(t *testing.T) {
 	}
 }
 
-func TestJobStoreCreateInvalid(t *testing.T) {
+func TestCreateInvalidJob(t *testing.T) {
 	store, _ := newJobStoreTest(t)
 	ctx := context.Background()
 
@@ -146,7 +148,7 @@ func TestJobStoreCreateInvalid(t *testing.T) {
 	}
 }
 
-func TestJobStoreGetNotFound(t *testing.T) {
+func TestGetMissingJob(t *testing.T) {
 	store, _ := newJobStoreTest(t)
 
 	_, err := store.Get(context.Background(), "missing")
@@ -155,7 +157,7 @@ func TestJobStoreGetNotFound(t *testing.T) {
 	}
 }
 
-func TestJobStoreListOrdering(t *testing.T) {
+func TestListJobs(t *testing.T) {
 	store, _ := newJobStoreTest(t)
 	ctx := context.Background()
 
@@ -180,7 +182,7 @@ func TestJobStoreListOrdering(t *testing.T) {
 	}
 }
 
-func TestJobStoreListPending(t *testing.T) {
+func TestListPending(t *testing.T) {
 	store, db := newJobStoreTest(t)
 	ctx := context.Background()
 
@@ -216,9 +218,9 @@ func TestJobStoreListPending(t *testing.T) {
 	}
 }
 
-// TestJobStoreScanNullableFields valida el mapeo completo de columnas:
-// lease, recibo de finalización y timestamps opcionales.
-func TestJobStoreScanNullableFields(t *testing.T) {
+// TestScanNullableFields valida el mapeo completo de columnas: lease, recibo de
+// finalización y timestamps opcionales.
+func TestScanNullableFields(t *testing.T) {
 	store, db := newJobStoreTest(t)
 	ctx := context.Background()
 
@@ -278,5 +280,96 @@ func TestJobStoreScanNullableFields(t *testing.T) {
 		!got.FinishedAt.Equal(time.UnixMilli(2500).UTC()) {
 		t.Errorf("timestamps = %v/%v/%v/%v",
 			got.CreatedAt, got.UpdatedAt, got.StartedAt, got.FinishedAt)
+	}
+}
+
+// TestJobPersistenceAfterReopen valida que los datos sobreviven a un cierre
+// normal y a la reapertura con una conexión y un JobStore nuevos.
+func TestJobPersistenceAfterReopen(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "persist.db")
+
+	db1, err := Open(ctx, path)
+	if err != nil {
+		t.Fatalf("primer Open() error = %v", err)
+	}
+	if err := Migrate(ctx, db1); err != nil {
+		t.Fatalf("primer Migrate() error = %v", err)
+	}
+
+	want := newPendingJob(t, 1_000)
+	if err := NewJobStore(db1).Create(ctx, want); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+
+	if err := db1.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+
+	db2, err := Open(ctx, path)
+	if err != nil {
+		t.Fatalf("segundo Open() error = %v", err)
+	}
+	t.Cleanup(func() { _ = db2.Close() })
+
+	if err := Migrate(ctx, db2); err != nil {
+		t.Fatalf("segundo Migrate() error = %v", err)
+	}
+
+	got, err := NewJobStore(db2).Get(ctx, want.ID)
+	if err != nil {
+		t.Fatalf("Get() tras reapertura error = %v", err)
+	}
+	if got.ID != want.ID ||
+		got.Type != want.Type ||
+		got.Input != want.Input ||
+		got.State != job.StatePending {
+		t.Fatalf("got = %+v, want %+v", got, want)
+	}
+	if !got.CreatedAt.Equal(want.CreatedAt) {
+		t.Fatalf("CreatedAt = %v, want %v", got.CreatedAt, want.CreatedAt)
+	}
+}
+
+// TestConcurrentCreateJobs valida que cien escrituras concurrentes se
+// serializan correctamente sobre la única conexión.
+func TestConcurrentCreateJobs(t *testing.T) {
+	store, _ := newJobStoreTest(t)
+	ctx := context.Background()
+
+	const total = 100
+
+	jobs := make([]job.Job, total)
+	for i := range jobs {
+		jobs[i] = newPendingJob(t, int64(i+1))
+	}
+
+	g, gctx := errgroup.WithContext(ctx)
+	for i := range jobs {
+		j := jobs[i]
+		g.Go(func() error {
+			return store.Create(gctx, j)
+		})
+	}
+	if err := g.Wait(); err != nil {
+		t.Fatalf("Create() concurrente error = %v", err)
+	}
+
+	got, err := store.List(ctx)
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	if len(got) != total {
+		t.Fatalf("len(jobs) = %d, want %d", len(got), total)
+	}
+
+	seen := make(map[string]struct{}, total)
+	for _, j := range got {
+		seen[j.ID] = struct{}{}
+	}
+	for _, j := range jobs {
+		if _, ok := seen[j.ID]; !ok {
+			t.Fatalf("job %s no persistido", j.ID)
+		}
 	}
 }

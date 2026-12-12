@@ -46,3 +46,7 @@ data/
 .vscode/
 .zed/
 .DS_Store
+
+/data/*.db
+/data/*.db-val
+/data/*.db-shm
