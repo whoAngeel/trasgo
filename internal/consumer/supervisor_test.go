@@ -9,6 +9,8 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	pb "github.com/whoAngeel/worker/gen/worker/v1"
 	"github.com/whoAngeel/worker/internal/executor"
@@ -207,13 +209,13 @@ func TestSuperviseRenewsLeaseAndDelivery(t *testing.T) {
 		},
 	}
 
-	err := c.supervise(
+	err := c.executeGranted(
 		context.Background(),
 		msg,
 		validGrantedResponse("job-1"),
 	)
 	if err != nil {
-		t.Fatalf("supervise() error = %v", err)
+		t.Fatalf("executeGranted() error = %v", err)
 	}
 	if client.completeCalls.Load() != 1 {
 		t.Fatalf("CompleteJob calls = %d, want 1", client.completeCalls.Load())
@@ -245,13 +247,13 @@ func TestSuperviseSerializesRenewalAndFinalization(t *testing.T) {
 		},
 	}
 
-	err := c.supervise(
+	err := c.executeGranted(
 		context.Background(),
 		msg,
 		validGrantedResponse("job-1"),
 	)
 	if err != nil {
-		t.Fatalf("supervise() error = %v", err)
+		t.Fatalf("executeGranted() error = %v", err)
 	}
 	if got := client.maxActive.Load(); got > 1 {
 		t.Fatalf("max operaciones concurrentes = %d, want 1", got)
@@ -261,6 +263,54 @@ func TestSuperviseSerializesRenewalAndFinalization(t *testing.T) {
 	}
 	if msg.acks.Load() != 1 {
 		t.Fatalf("DoubleAck calls = %d, want 1", msg.acks.Load())
+	}
+}
+
+// TestSuperviseDoesNotAcknowledge fija la separación: supervise() registra el
+// resultado pero no confirma la entrega.
+func TestSuperviseDoesNotAcknowledge(t *testing.T) {
+	client := &supervisorClient{}
+	msg := &supervisorMsg{}
+	c := newSupervisorTestConsumer(client)
+
+	err := c.supervise(
+		context.Background(),
+		msg,
+		validGrantedResponse("job-1"),
+	)
+	if err != nil {
+		t.Fatalf("supervise() error = %v", err)
+	}
+	if client.completeCalls.Load() != 1 {
+		t.Fatalf("CompleteJob calls = %d, want 1", client.completeCalls.Load())
+	}
+	if msg.acks.Load() != 0 {
+		t.Fatalf("DoubleAck calls = %d, want 0", msg.acks.Load())
+	}
+}
+
+// TestExecuteGrantedDoesNotAcknowledgeWithoutConfirmation valida el
+// invariante: sin CompleteJob/FailJob confirmado no hay DoubleAck.
+func TestExecuteGrantedDoesNotAcknowledgeWithoutConfirmation(t *testing.T) {
+	client := &supervisorClient{
+		completeErr: status.Error(
+			codes.PermissionDenied,
+			"lease mismatch",
+		),
+	}
+	msg := &supervisorMsg{}
+	c := newSupervisorTestConsumer(client)
+
+	err := c.executeGranted(
+		context.Background(),
+		msg,
+		validGrantedResponse("job-1"),
+	)
+	if err == nil {
+		t.Fatal("executeGranted() error = nil, want error")
+	}
+	if msg.acks.Load() != 0 {
+		t.Fatalf("DoubleAck calls = %d, want 0", msg.acks.Load())
 	}
 }
 
@@ -275,7 +325,7 @@ func TestSuperviseInterruptsOnLeaseRenewalFailure(t *testing.T) {
 		},
 	}
 
-	err := c.supervise(
+	err := c.executeGranted(
 		context.Background(),
 		msg,
 		validGrantedResponse("job-1"),
@@ -302,7 +352,7 @@ func TestSuperviseInterruptsOnDeliveryRenewalFailure(t *testing.T) {
 		},
 	}
 
-	err := c.supervise(
+	err := c.executeGranted(
 		context.Background(),
 		msg,
 		validGrantedResponse("job-1"),
@@ -330,7 +380,7 @@ func TestSuperviseInterruptsOnMaxExecutionTime(t *testing.T) {
 		},
 	}
 
-	err := c.supervise(
+	err := c.executeGranted(
 		context.Background(),
 		msg,
 		validGrantedResponse("job-1"),
@@ -356,13 +406,13 @@ func TestSuperviseHandlesExecutorError(t *testing.T) {
 		},
 	}
 
-	err := c.supervise(
+	err := c.executeGranted(
 		context.Background(),
 		msg,
 		validGrantedResponse("job-1"),
 	)
 	if err != nil {
-		t.Fatalf("supervise() error = %v, want nil", err)
+		t.Fatalf("executeGranted() error = %v, want nil", err)
 	}
 	if client.failCalls.Load() != 1 {
 		t.Fatalf("FailJob calls = %d, want 1", client.failCalls.Load())
@@ -375,6 +425,52 @@ func TestSuperviseHandlesExecutorError(t *testing.T) {
 	}
 }
 
+// TestResolveGrantedContinuesAfterLostAuthorization fija que una pérdida de
+// autorización deja la entrega sin confirmar pero no detiene el consumer: el
+// job queda recuperable por el Reaper y el worker sigue procesando.
+func TestResolveGrantedContinuesAfterLostAuthorization(t *testing.T) {
+	client := &supervisorClient{
+		completeErr: status.Error(codes.PermissionDenied, "lease mismatch"),
+	}
+	msg := &supervisorMsg{}
+	c := newSupervisorTestConsumer(client)
+
+	err := c.resolveGranted(
+		context.Background(),
+		msg,
+		validGrantedResponse("job-1"),
+	)
+	if err != nil {
+		t.Fatalf("resolveGranted() error = %v, want nil", err)
+	}
+	if msg.acks.Load() != 0 {
+		t.Fatalf("DoubleAck calls = %d, want 0", msg.acks.Load())
+	}
+}
+
+// TestResolveGrantedPropagatesSessionCancellation valida que una cancelación de
+// sesión sí se propaga para detener el consumer.
+func TestResolveGrantedPropagatesSessionCancellation(t *testing.T) {
+	client := &supervisorClient{}
+	msg := &supervisorMsg{}
+	c := newSupervisorTestConsumer(client)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	err := c.resolveGranted(
+		ctx,
+		msg,
+		validGrantedResponse("job-1"),
+	)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("resolveGranted() error = %v, want %v", err, context.Canceled)
+	}
+	if msg.acks.Load() != 0 {
+		t.Fatalf("DoubleAck calls = %d, want 0", msg.acks.Load())
+	}
+}
+
 func TestSuperviseReturnsSessionCancellation(t *testing.T) {
 	client := &supervisorClient{}
 	msg := &supervisorMsg{}
@@ -383,7 +479,7 @@ func TestSuperviseReturnsSessionCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	err := c.supervise(
+	err := c.executeGranted(
 		ctx,
 		msg,
 		validGrantedResponse("job-1"),

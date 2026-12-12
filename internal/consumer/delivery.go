@@ -94,7 +94,7 @@ func (c *Consumer) handleDelivery(
 			delivered,
 		)
 
-		return c.supervise(ctx, msg, acquired)
+		return c.resolveGranted(ctx, msg, acquired)
 
 	case pb.AcquireJobDecision_ACQUIRE_JOB_DECISION_RETRY_LATER:
 		return c.retryLater(msg)
@@ -112,6 +112,43 @@ func (c *Consumer) handleDelivery(
 	default:
 		return errors.New("unexpected acquisition decision")
 	}
+}
+
+// resolveGranted ejecuta una entrega autorizada y decide si el error resultante
+// debe detener el consumer.
+//
+// errNoAcknowledge y errExecutionInterrupted describen un cierre no definitivo
+// de esta ejecución: la entrega queda sin confirmar para que JetStream la
+// reentregue o el Reaper recupere el job. No deben tumbar el consumer, que
+// puede seguir procesando otras entregas.
+func (c *Consumer) resolveGranted(
+	ctx context.Context,
+	msg jetstream.Msg,
+	acquired *pb.AcquireJobResponse,
+) error {
+	err := c.executeGranted(ctx, msg, acquired)
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		// La sesión se canceló: detener el consumer.
+		return ctx.Err()
+	}
+	if errors.Is(err, errNoAcknowledge) ||
+		errors.Is(err, errExecutionInterrupted) {
+		sequence, delivered := deliveryFields(msg)
+		log.Printf(
+			"consumer: delivery left unacknowledged worker=%s job_id=%s stream_sequence=%d num_delivered=%d err=%v",
+			c.config.WorkerID,
+			acquired.GetAssignment().GetJobId(),
+			sequence,
+			delivered,
+			err,
+		)
+		return nil
+	}
+
+	return err
 }
 
 func decodeJobMessage(msg jetstream.Msg) (string, bool) {

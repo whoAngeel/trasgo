@@ -37,6 +37,24 @@ func (s *executionState) isCommitted() bool {
 	return s.committed
 }
 
+// executeGranted administra el estado BUSY y cierra la entrega. Solo
+// confirma el mensaje si supervise() devolvió nil, es decir, si CompleteJob
+// o FailJob quedó registrado.
+func (c *Consumer) executeGranted(
+	ctx context.Context,
+	msg jetstream.Msg,
+	acquired *pb.AcquireJobResponse,
+) error {
+	c.busy.Store(true)
+	defer c.busy.Store(false)
+
+	if err := c.supervise(ctx, msg, acquired); err != nil {
+		return err
+	}
+
+	return c.acknowledge(ctx, msg)
+}
+
 // supervise ejecuta y finaliza una entrega manteniendo activas las
 // renovaciones de lease y AckWait durante todo el ciclo, incluido el registro
 // del resultado.
@@ -119,9 +137,6 @@ func (c *Consumer) executeAndCommit(
 	state *executionState,
 	stopRenewals func(),
 ) error {
-	c.busy.Store(true)
-	defer c.busy.Store(false)
-
 	assignment := acquired.GetAssignment()
 	jobID := assignment.GetJobId()
 	ref := leaseRef(acquired.GetLease())
@@ -229,13 +244,10 @@ func (c *Consumer) executeAndCommit(
 	}
 	state.mu.Unlock()
 
-	// Resultado registrado (o rechazado): detener renovaciones antes del ACK.
+	// Resultado registrado: detener renovaciones antes de devolver el control.
 	stopRenewals()
 
 	if finalizeErr != nil {
-		if errors.Is(finalizeErr, errNoAcknowledge) {
-			return nil
-		}
 		return finalizeErr
 	}
 
@@ -253,5 +265,5 @@ func (c *Consumer) executeAndCommit(
 		)
 	}
 
-	return c.acknowledge(ctx, msg)
+	return nil
 }
