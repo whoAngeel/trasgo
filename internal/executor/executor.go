@@ -8,9 +8,10 @@ import (
 
 var ErrUnsupportedTask = errors.New("unsupported task type")
 
-// Restricción temporal del laboratorio mientras no haya renovación
-// concurrente de lease: 10 pasos de 500ms ≈ 5s.
-const simulationStep = 500 * time.Millisecond
+// Ejecución prolongada de laboratorio: 10 pasos de 9s ≈ 90s. Permite
+// verificar que el supervisor mantiene lease y AckWait durante toda la
+// ejecución (Attempt=1, sin interrupciones).
+const simulationStep = 9 * time.Second
 
 type Task struct {
 	ID    string

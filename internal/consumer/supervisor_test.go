@@ -53,6 +53,11 @@ type supervisorClient struct {
 	completeDelay time.Duration
 	renewDelay    time.Duration
 
+	// invalidateLeaseOnComplete simula al coordinador invalidando el lease
+	// en cuanto CompleteJob se acepta. Cualquier RenewLease posterior falla.
+	invalidateLeaseOnComplete bool
+	leaseInvalidated          atomic.Bool
+
 	active    atomic.Int32
 	maxActive atomic.Int32
 }
@@ -92,6 +97,9 @@ func (f *supervisorClient) CompleteJob(
 	defer f.leave()
 
 	f.completeCalls.Add(1)
+	if f.invalidateLeaseOnComplete {
+		f.leaseInvalidated.Store(true)
+	}
 	if f.completeDelay > 0 {
 		time.Sleep(f.completeDelay)
 	}
@@ -125,6 +133,12 @@ func (f *supervisorClient) RenewLease(
 	defer f.leave()
 
 	f.renewCalls.Add(1)
+	if f.leaseInvalidated.Load() {
+		return nil, status.Error(
+			codes.PermissionDenied,
+			"lease invalidated by completion",
+		)
+	}
 	if f.renewDelay > 0 {
 		time.Sleep(f.renewDelay)
 	}
@@ -263,6 +277,51 @@ func TestSuperviseSerializesRenewalAndFinalization(t *testing.T) {
 	}
 	if msg.acks.Load() != 1 {
 		t.Fatalf("DoubleAck calls = %d, want 1", msg.acks.Load())
+	}
+}
+
+// TestSupervisorCommitRenewalRace fija la carrera entre una finalización
+// confirmada y una renovación de lease pendiente.
+//
+// CompleteJob se acepta mientras la goroutine de renovación espera el mutex de
+// executionState. Al liberarse, la renovación ve committed=true y termina sin
+// llamar a RenewLease. Si la serialización se rompiera, la renovación llegaría
+// después de que el coordinador invalidó el lease, errgroup cancelaría el
+// contexto y supervise() devolvería un error aunque el job ya estuviera
+// completado.
+func TestSupervisorCommitRenewalRace(t *testing.T) {
+	client := &supervisorClient{
+		completeDelay:             50 * time.Millisecond,
+		invalidateLeaseOnComplete: true,
+	}
+	msg := &supervisorMsg{}
+	c := newSupervisorTestConsumer(client)
+	c.executor = &fakeJobExecutor{
+		run: func(context.Context) (string, error) {
+			time.Sleep(20 * time.Millisecond)
+			return "done", nil
+		},
+	}
+
+	err := c.executeGranted(
+		context.Background(),
+		msg,
+		validGrantedResponse("job-1"),
+	)
+	if err != nil {
+		t.Fatalf("executeGranted() error = %v, want nil", err)
+	}
+	if client.completeCalls.Load() != 1 {
+		t.Fatalf("CompleteJob calls = %d, want 1", client.completeCalls.Load())
+	}
+	if msg.acks.Load() != 1 {
+		t.Fatalf("DoubleAck calls = %d, want 1", msg.acks.Load())
+	}
+	if client.renewCalls.Load() == 0 {
+		t.Fatal("expected at least one RenewLease during execution")
+	}
+	if !client.leaseInvalidated.Load() {
+		t.Fatal("CompleteJob should have invalidated the lease")
 	}
 }
 
