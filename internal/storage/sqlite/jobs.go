@@ -20,6 +20,7 @@ type writeOp int
 const (
 	writeOpCreate writeOp = iota
 	writeOpAcquire
+	writeOpRenew
 )
 
 // errStorageBusy indica contención de almacenamiento, no datos inválidos.
@@ -35,13 +36,21 @@ const jobColumns = `
 
 // JobStore implementa job.Repository sobre SQLite.
 type JobStore struct {
-	db *sql.DB
+	db  *sql.DB
+	now func() time.Time
 }
 
 func NewJobStore(db *sql.DB) *JobStore {
 	return &JobStore{
-		db: db,
+		db:  db,
+		now: time.Now,
 	}
+}
+
+// currentTime devuelve el instante actual en UTC con precisión de milisegundos,
+// que es la única que SQLite conserva.
+func (s *JobStore) currentTime() time.Time {
+	return s.now().UTC().Truncate(time.Millisecond)
 }
 
 var _ job.Repository = (*JobStore)(nil)
@@ -79,7 +88,24 @@ func (s *JobStore) Create(ctx context.Context, j job.Job) error {
 }
 
 func (s *JobStore) Get(ctx context.Context, id string) (job.Job, error) {
-	row := s.db.QueryRowContext(
+	return getJob(ctx, s.db, id)
+}
+
+// rowQuerier abstrae *sql.DB y *sql.Tx para compartir consultas de una fila.
+type rowQuerier interface {
+	QueryRowContext(
+		ctx context.Context,
+		query string,
+		args ...any,
+	) *sql.Row
+}
+
+func getJob(
+	ctx context.Context,
+	q rowQuerier,
+	id string,
+) (job.Job, error) {
+	row := q.QueryRowContext(
 		ctx,
 		"SELECT "+jobColumns+" FROM jobs WHERE id = ?",
 		id,
@@ -264,7 +290,7 @@ func translateWriteError(op writeOp, err error) error {
 	var sqliteErr *sqlitedriver.Error
 
 	if !errors.As(err, &sqliteErr) {
-		return fmt.Errorf("sqlite: %w", err)
+		return err
 	}
 
 	switch code := sqliteErr.Code(); code {

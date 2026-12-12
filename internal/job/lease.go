@@ -12,8 +12,11 @@ type LeaseRef struct {
 	Token    string
 }
 
-// validateLease comprueba que ref identifica la autorización vigente del job.
-func validateLease(
+// ValidateLease comprueba que ref identifica la autorización vigente del job.
+//
+// Es una función pura del dominio: no conoce SQLite, mutexes ni transacciones.
+// La comparten el Store en memoria y el repositorio SQLite.
+func ValidateLease(
 	j Job,
 	ref LeaseRef,
 	now time.Time,
@@ -101,7 +104,7 @@ func (s *Store) StartWithLease(
 
 	now := s.now()
 
-	if err := validateLease(j, ref, now); err != nil {
+	if err := ValidateLease(j, ref, now); err != nil {
 		return Job{}, err
 	}
 
@@ -144,7 +147,7 @@ func (s *Store) UpdateProgressWithLease(
 
 	now := s.now()
 
-	if err := validateLease(j, ref, now); err != nil {
+	if err := ValidateLease(j, ref, now); err != nil {
 		return Job{}, err
 	}
 
@@ -191,7 +194,7 @@ func (s *Store) CompleteWithLease(
 
 	now := s.now()
 
-	if err := validateLease(j, ref, now); err != nil {
+	if err := ValidateLease(j, ref, now); err != nil {
 		return Job{}, err
 	}
 
@@ -248,7 +251,7 @@ func (s *Store) FailWithLease(
 
 	now := s.now()
 
-	if err := validateLease(j, ref, now); err != nil {
+	if err := ValidateLease(j, ref, now); err != nil {
 		return Job{}, err
 	}
 

@@ -1,14 +1,15 @@
 package job
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // Repository define las operaciones básicas de persistencia de jobs.
 //
 // A diferencia del Store en memoria, todas las operaciones reciben un
 // contexto y las lecturas pueden fallar por causas de infraestructura
 // (disco, conexión cerrada, timeout).
-//
-// Las operaciones de lease se añadirán cuando migremos esas funciones.
 type Repository interface {
 	Create(ctx context.Context, job Job) error
 
@@ -17,4 +18,19 @@ type Repository interface {
 	List(ctx context.Context) ([]Job, error)
 
 	ListPending(ctx context.Context) ([]Job, error)
+
+	AcquireWithLease(
+		ctx context.Context,
+		jobID string,
+		workerID string,
+		requestID string,
+		ttl time.Duration,
+	) (Job, error)
+
+	RenewLease(
+		ctx context.Context,
+		jobID string,
+		ref LeaseRef,
+		ttl time.Duration,
+	) (Job, error)
 }

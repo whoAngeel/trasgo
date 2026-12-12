@@ -507,7 +507,7 @@ func (s *Store) RenewLease(
 
 	now := s.now()
 
-	if err := validateLease(j, ref, now); err != nil {
+	if err := ValidateLease(j, ref, now); err != nil {
 		return Job{}, err
 	}
 
