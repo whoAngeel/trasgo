@@ -24,15 +24,15 @@ func NewStore() *Store {
 }
 
 func (s *Store) Create(job Job) error {
+	if err := ValidateNew(job); err != nil {
+		return err
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if _, exists := s.jobs[job.ID]; exists {
 		return ErrAlreadyExists
-	}
-
-	if job.ID == "" || job.State != StatePending {
-		return ErrInvalidJob
 	}
 
 	s.jobs[job.ID] = job

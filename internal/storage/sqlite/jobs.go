@@ -8,15 +8,22 @@ import (
 	"time"
 
 	sqlitedriver "modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/whoAngeel/worker/internal/job"
 )
 
-// Códigos de resultado de SQLite relevantes para traducir errores de escritura.
+// writeOp identifica la operación de escritura para traducir un error de
+// SQLite al error de dominio correcto.
+type writeOp int
+
 const (
-	sqliteConstraintBase = 19   // SQLITE_CONSTRAINT
-	sqliteConstraintPK   = 1555 // SQLITE_CONSTRAINT_PRIMARYKEY
+	writeOpCreate writeOp = iota
+	writeOpAcquire
 )
+
+// errStorageBusy indica contención de almacenamiento, no datos inválidos.
+var errStorageBusy = errors.New("storage busy")
 
 // jobColumns es el orden exacto de columnas que espera scanJob.
 const jobColumns = `
@@ -46,8 +53,8 @@ var _ job.Repository = (*JobStore)(nil)
 // otras violaciones de restricción se tratan como datos inválidos y el resto
 // se propaga como error de infraestructura.
 func (s *JobStore) Create(ctx context.Context, j job.Job) error {
-	if j.ID == "" || j.State != job.StatePending {
-		return job.ErrInvalidJob
+	if err := job.ValidateNew(j); err != nil {
+		return err
 	}
 
 	_, err := s.db.ExecContext(ctx, `
@@ -65,7 +72,7 @@ func (s *JobStore) Create(ctx context.Context, j job.Job) error {
 		j.UpdatedAt.UnixMilli(),
 	)
 	if err != nil {
-		return translateWriteError("create job", err)
+		return translateWriteError(writeOpCreate, err)
 	}
 
 	return nil
@@ -196,6 +203,23 @@ func scanJob(row scanner) (job.Job, error) {
 		return job.Job{}, err
 	}
 
+	// SQLite almacena INTEGER con signo de 64 bits. Evitamos conversiones
+	// silenciosas fuera de rango antes de pasar a uint32/uint64.
+	if progress < 0 || progress > 100 {
+		return job.Job{}, fmt.Errorf(
+			"job %s: progress out of range: %d",
+			j.ID,
+			progress,
+		)
+	}
+	if attempt < 0 {
+		return job.Job{}, fmt.Errorf(
+			"job %s: attempt out of range: %d",
+			j.ID,
+			attempt,
+		)
+	}
+
 	j.Type = job.Type(jobType)
 	j.State = job.State(state)
 	j.WorkerID = workerID.String
@@ -231,22 +255,38 @@ func scanJob(row scanner) (job.Job, error) {
 	return j, nil
 }
 
-// translateWriteError distingue la violación de clave primaria del resto de
-// restricciones y de los fallos de infraestructura.
-func translateWriteError(operation string, err error) error {
+// translateWriteError distingue el tipo de violación y la operación en curso.
+//
+// No todas las restricciones representan datos inválidos del usuario: la
+// violación del índice único parcial durante una adquisición es ErrWorkerBusy,
+// y los errores de contención son de infraestructura.
+func translateWriteError(op writeOp, err error) error {
 	var sqliteErr *sqlitedriver.Error
 
-	if errors.As(err, &sqliteErr) {
-		code := sqliteErr.Code()
-
-		if code == sqliteConstraintPK {
-			return job.ErrAlreadyExists
-		}
-
-		if code&0xff == sqliteConstraintBase {
-			return fmt.Errorf("%w: %w", job.ErrInvalidJob, err)
-		}
+	if !errors.As(err, &sqliteErr) {
+		return fmt.Errorf("sqlite: %w", err)
 	}
 
-	return fmt.Errorf("%s: %w", operation, err)
+	switch code := sqliteErr.Code(); code {
+	case sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY:
+		return job.ErrAlreadyExists
+
+	case sqlite3.SQLITE_CONSTRAINT_UNIQUE:
+		if op == writeOpAcquire {
+			return job.ErrWorkerBusy
+		}
+		return fmt.Errorf("%w: %w", job.ErrInvalidJob, err)
+
+	case sqlite3.SQLITE_CONSTRAINT_CHECK,
+		sqlite3.SQLITE_CONSTRAINT_NOTNULL:
+		// Con ValidateNew prevalidando, esto indica datos inválidos o un
+		// defecto de nuestra implementación.
+		return fmt.Errorf("%w: %w", job.ErrInvalidJob, err)
+
+	case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_BUSY_SNAPSHOT:
+		return fmt.Errorf("%w: %w", errStorageBusy, err)
+
+	default:
+		return fmt.Errorf("sqlite error %d: %w", code, err)
+	}
 }

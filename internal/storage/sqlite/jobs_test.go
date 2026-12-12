@@ -106,45 +106,119 @@ func TestCreateInvalidJob(t *testing.T) {
 	store, _ := newJobStoreTest(t)
 	ctx := context.Background()
 
+	base := job.Job{
+		ID:        "job-x",
+		Type:      job.TypeSimulation,
+		State:     job.StatePending,
+		Input:     "in",
+		CreatedAt: time.UnixMilli(1_000).UTC(),
+		UpdatedAt: time.UnixMilli(1_000).UTC(),
+	}
+
 	tests := []struct {
-		name string
-		j    job.Job
+		name   string
+		mutate func(*job.Job)
 	}{
-		{
-			name: "ID vacío",
-			j: job.Job{
-				Type:  job.TypeSimulation,
-				State: job.StatePending,
-				Input: "in",
-			},
-		},
-		{
-			name: "estado no pending",
-			j: job.Job{
-				ID:    "job-x",
-				Type:  job.TypeSimulation,
-				State: job.StateRunning,
-				Input: "in",
-			},
-		},
-		{
-			name: "tipo inválido (CHECK)",
-			j: job.Job{
-				ID:    "job-y",
-				Type:  job.Type("unknown"),
-				State: job.StatePending,
-				Input: "in",
-			},
-		},
+		{"ID vacío", func(j *job.Job) { j.ID = "" }},
+		{"sin input", func(j *job.Job) { j.Input = "  " }},
+		{"tipo inválido", func(j *job.Job) { j.Type = job.Type("unknown") }},
+		{"estado no pending", func(j *job.Job) { j.State = job.StateRunning }},
+		{"progress no cero", func(j *job.Job) { j.Progress = 10 }},
+		{"attempt no cero", func(j *job.Job) { j.Attempt = 1 }},
+		{"worker asignado", func(j *job.Job) { j.WorkerID = "desktop-01" }},
+		{"lease token presente", func(j *job.Job) { j.LeaseToken = "token" }},
+		{"request id presente", func(j *job.Job) { j.AcquireRequestID = "req" }},
+		{"lease expiry presente", func(j *job.Job) {
+			j.LeaseExpiresAt = time.UnixMilli(2_000).UTC()
+		}},
+		{"result presente", func(j *job.Job) { j.Result = "done" }},
+		{"error presente", func(j *job.Job) { j.Error = "boom" }},
+		{"recibo presente", func(j *job.Job) {
+			j.Completion = job.CompletionReceipt{WorkerID: "w"}
+		}},
+		{"started presente", func(j *job.Job) {
+			j.StartedAt = time.UnixMilli(2_000).UTC()
+		}},
+		{"finished presente", func(j *job.Job) {
+			j.FinishedAt = time.UnixMilli(2_000).UTC()
+		}},
+		{"created zero", func(j *job.Job) { j.CreatedAt = time.Time{} }},
+		{"updated zero", func(j *job.Job) { j.UpdatedAt = time.Time{} }},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := store.Create(ctx, tt.j)
-			if !errors.Is(err, job.ErrInvalidJob) {
+			j := base
+			tt.mutate(&j)
+
+			if err := store.Create(ctx, j); !errors.Is(err, job.ErrInvalidJob) {
 				t.Fatalf("Create() error = %v, want ErrInvalidJob", err)
 			}
 		})
+	}
+}
+
+// TestTranslateWriteError valida que el mismo código de SQLite se traduzca
+// según la operación en curso.
+func TestTranslateWriteError(t *testing.T) {
+	store, db := newJobStoreTest(t)
+	ctx := context.Background()
+
+	// PK: duplicado.
+	j := newPendingJob(t, 1_000)
+	if err := store.Create(ctx, j); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	_, err := db.ExecContext(ctx, `
+		INSERT INTO jobs (id, type, input, created_at, updated_at)
+		VALUES (?, 'simulation', 'in', 0, 0)`, j.ID)
+	if err == nil {
+		t.Fatal("se esperaba violación de PK")
+	}
+	if got := translateWriteError(writeOpCreate, err); !errors.Is(
+		got, job.ErrAlreadyExists,
+	) {
+		t.Fatalf("PK: got %v, want ErrAlreadyExists", got)
+	}
+
+	// UNIQUE parcial: dos jobs activos del mismo worker.
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO jobs (
+			id, type, input, state, worker_id, attempt,
+			lease_token, lease_expires_at, acquire_request_id,
+			created_at, updated_at
+		) VALUES ('active-1', 'simulation', 'in', 'running', 'desktop-01', 1,
+			'token', 1000, 'req', 0, 0)`)
+	if err != nil {
+		t.Fatalf("insert active-1: %v", err)
+	}
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO jobs (
+			id, type, input, state, worker_id, attempt,
+			lease_token, lease_expires_at, acquire_request_id,
+			created_at, updated_at
+		) VALUES ('active-2', 'simulation', 'in', 'assigned', 'desktop-01', 1,
+			'token', 1000, 'req', 0, 0)`)
+	if err == nil {
+		t.Fatal("se esperaba violación del índice único parcial")
+	}
+	if got := translateWriteError(writeOpAcquire, err); !errors.Is(
+		got, job.ErrWorkerBusy,
+	) {
+		t.Fatalf("UNIQUE/acquire: got %v, want ErrWorkerBusy", got)
+	}
+
+	// CHECK: tipo inválido.
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO jobs (id, type, input, created_at, updated_at)
+		VALUES ('bad', 'unknown', 'in', 0, 0)`)
+	if err == nil {
+		t.Fatal("se esperaba violación de CHECK")
+	}
+	if got := translateWriteError(writeOpCreate, err); !errors.Is(
+		got, job.ErrInvalidJob,
+	) {
+		t.Fatalf("CHECK: got %v, want ErrInvalidJob", got)
 	}
 }
 
@@ -286,13 +360,15 @@ func TestScanNullableFields(t *testing.T) {
 // TestJobPersistenceAfterReopen valida que los datos sobreviven a un cierre
 // normal y a la reapertura con una conexión y un JobStore nuevos.
 func TestJobPersistenceAfterReopen(t *testing.T) {
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
 	path := filepath.Join(t.TempDir(), "persist.db")
 
 	db1, err := Open(ctx, path)
 	if err != nil {
 		t.Fatalf("primer Open() error = %v", err)
 	}
+	t.Cleanup(func() { _ = db1.Close() })
 	if err := Migrate(ctx, db1); err != nil {
 		t.Fatalf("primer Migrate() error = %v", err)
 	}
