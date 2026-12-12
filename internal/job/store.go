@@ -519,7 +519,9 @@ func (s *Store) RenewLease(
 	return j, nil
 }
 
-const leaseExhaustedError = "lease expired: maximum attempts reached"
+// LeaseExhaustedError es el error persistido cuando el Reaper agota los
+// intentos de un job.
+const LeaseExhaustedError = "lease expired: maximum attempts reached"
 
 // ReapExpiredLeases recupera los jobs activos cuyo lease expiró.
 //
@@ -569,7 +571,7 @@ func (s *Store) ReapExpiredLeases(
 		if j.Attempt >= maxAttempts {
 			j.State = StateFailed
 			j.FinishedAt = now
-			j.Error = leaseExhaustedError
+			j.Error = LeaseExhaustedError
 		} else {
 			j.State = StatePending
 			j.Progress = 0

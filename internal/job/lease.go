@@ -44,14 +44,15 @@ func ValidateLease(
 	return nil
 }
 
-func payloadDigest(value string) string {
+// PayloadDigest calcula el digest que se guarda en el recibo de finalización.
+func PayloadDigest(value string) string {
 	sum := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(sum[:])
 }
 
-// validateCompletionReceipt comprueba una repetición contra el recibo
+// ValidateCompletionReceipt comprueba una repetición contra el recibo
 // aceptado. Debe ejecutarse antes de validar el lease activo.
-func validateCompletionReceipt(
+func ValidateCompletionReceipt(
 	j Job,
 	ref LeaseRef,
 	outcome State,
@@ -172,7 +173,7 @@ func (s *Store) CompleteWithLease(
 	ref LeaseRef,
 	result string,
 ) (Job, error) {
-	digest := payloadDigest(result)
+	digest := PayloadDigest(result)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -183,7 +184,7 @@ func (s *Store) CompleteWithLease(
 	}
 
 	if j.State.IsTerminal() {
-		if err := validateCompletionReceipt(
+		if err := ValidateCompletionReceipt(
 			j, ref, StateCompleted, digest,
 		); err != nil {
 			return Job{}, err
@@ -229,7 +230,7 @@ func (s *Store) FailWithLease(
 	ref LeaseRef,
 	reason string,
 ) (Job, error) {
-	digest := payloadDigest(reason)
+	digest := PayloadDigest(reason)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -240,7 +241,7 @@ func (s *Store) FailWithLease(
 	}
 
 	if j.State.IsTerminal() {
-		if err := validateCompletionReceipt(
+		if err := ValidateCompletionReceipt(
 			j, ref, StateFailed, digest,
 		); err != nil {
 			return Job{}, err

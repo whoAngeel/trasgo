@@ -678,11 +678,11 @@ func TestConcurrentCompletion(t *testing.T) {
 	if persisted.Result != winner {
 		t.Errorf("Result = %q, want %q", persisted.Result, winner)
 	}
-	if persisted.Completion.Digest != payloadDigest(winner) {
+	if persisted.Completion.Digest != PayloadDigest(winner) {
 		t.Errorf(
 			"Digest = %q, want %q",
 			persisted.Completion.Digest,
-			payloadDigest(winner),
+			PayloadDigest(winner),
 		)
 	}
 }
@@ -829,7 +829,7 @@ func TestStaleWorkerCannotCompleteReacquiredJob(t *testing.T) {
 		Attempt:  2,
 		Token:    secondRef.Token,
 		Outcome:  StateCompleted,
-		Digest:   payloadDigest("attempt-2-result"),
+		Digest:   PayloadDigest("attempt-2-result"),
 	}
 	if completed.Completion != wantReceipt {
 		t.Errorf(

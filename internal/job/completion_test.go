@@ -52,7 +52,7 @@ func TestCompleteWithLeaseRecordsReceipt(t *testing.T) {
 		Attempt:  ref.Attempt,
 		Token:    ref.Token,
 		Outcome:  StateCompleted,
-		Digest:   payloadDigest("done"),
+		Digest:   PayloadDigest("done"),
 	}
 	if completed.Completion != wantReceipt {
 		t.Errorf(
@@ -296,7 +296,7 @@ func TestFailWithLeaseRecordsReceiptAndIsIdempotent(t *testing.T) {
 		Attempt:  ref.Attempt,
 		Token:    ref.Token,
 		Outcome:  StateFailed,
-		Digest:   payloadDigest("boom"),
+		Digest:   PayloadDigest("boom"),
 	}
 	if first.Completion != wantReceipt {
 		t.Errorf(

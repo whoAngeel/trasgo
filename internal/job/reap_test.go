@@ -188,8 +188,8 @@ func TestReapMaxAttempts(t *testing.T) {
 	if !got.FinishedAt.Equal(current) {
 		t.Errorf("FinishedAt = %v, want %v", got.FinishedAt, current)
 	}
-	if got.Error != leaseExhaustedError {
-		t.Errorf("Error = %q, want %q", got.Error, leaseExhaustedError)
+	if got.Error != LeaseExhaustedError {
+		t.Errorf("Error = %q, want %q", got.Error, LeaseExhaustedError)
 	}
 	if got.Attempt != 3 {
 		t.Errorf("Attempt = %d, want 3", got.Attempt)
@@ -217,8 +217,8 @@ func TestReapMaxAttempts(t *testing.T) {
 	if persisted.State != StateFailed {
 		t.Errorf("estado persistido = %q, want %q", persisted.State, StateFailed)
 	}
-	if persisted.Error != leaseExhaustedError {
-		t.Errorf("Error persistido = %q, want %q", persisted.Error, leaseExhaustedError)
+	if persisted.Error != LeaseExhaustedError {
+		t.Errorf("Error persistido = %q, want %q", persisted.Error, LeaseExhaustedError)
 	}
 }
 

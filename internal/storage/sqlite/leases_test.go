@@ -240,6 +240,7 @@ func TestAcquireWithLeaseValidation(t *testing.T) {
 		want      error
 	}{
 		{"ttl cero", "desktop-01", "req", 0, job.ErrInvalidLeaseTTL},
+		{"ttl sub-milisegundo", "desktop-01", "req", 500 * time.Microsecond, job.ErrInvalidLeaseTTL},
 		{"worker vacío", " ", "req", 30 * time.Second, job.ErrInvalidWorkerID},
 		{"request vacío", "desktop-01", "\t", 30 * time.Second, job.ErrInvalidRequestID},
 	}
@@ -472,9 +473,15 @@ func TestRenewLeaseInvalidTTL(t *testing.T) {
 
 	ref := mustAcquireRef(t, store, ctx, j.ID, 30*time.Second)
 
-	_, err := store.RenewLease(ctx, j.ID, ref, 0)
-	if !errors.Is(err, job.ErrInvalidLeaseTTL) {
-		t.Fatalf("error = %v, want ErrInvalidLeaseTTL", err)
+	for _, ttl := range []time.Duration{0, 500 * time.Microsecond} {
+		if _, err := store.RenewLease(
+			ctx, j.ID, ref, ttl,
+		); !errors.Is(err, job.ErrInvalidLeaseTTL) {
+			t.Fatalf(
+				"ttl %s: error = %v, want ErrInvalidLeaseTTL",
+				ttl, err,
+			)
+		}
 	}
 }
 
@@ -700,6 +707,12 @@ func TestLeasePersistenceAfterReopen(t *testing.T) {
 		got.Attempt != 1 {
 		t.Fatalf("lease no persistido: %+v", got)
 	}
+	if got.AcquireRequestID != "req-1" {
+		t.Fatalf(
+			"AcquireRequestID = %q, want req-1",
+			got.AcquireRequestID,
+		)
+	}
 	if got.LeaseToken == "" || got.LeaseToken != acquired.LeaseToken {
 		t.Fatalf(
 			"token = %q, want %q",
@@ -713,12 +726,45 @@ func TestLeasePersistenceAfterReopen(t *testing.T) {
 		)
 	}
 
-	// La autorización persiste: el ref recuperado sigue sirviendo.
+	// Idempotencia tras reabrir: el mismo request conserva el lease.
+	reacquired, err := store2.AcquireWithLease(
+		ctx, j.ID, "desktop-01", "req-1", 30*time.Second,
+	)
+	if err != nil {
+		t.Fatalf("AcquireWithLease() idempotente error = %v", err)
+	}
+	if reacquired.LeaseToken != got.LeaseToken ||
+		reacquired.Attempt != got.Attempt ||
+		!reacquired.LeaseExpiresAt.Equal(got.LeaseExpiresAt) {
+		t.Fatalf(
+			"idempotente devolvió otro lease: %+v vs %+v",
+			reacquired, got,
+		)
+	}
+
+	// Renovación con el LeaseRef original tras avanzar el reloj.
+	later := now.Add(5 * time.Second)
+	store2.now = func() time.Time { return later }
+
 	ref := job.LeaseRef{
 		WorkerID: got.WorkerID,
 		Attempt:  got.Attempt,
 		Token:    got.LeaseToken,
 	}
+	renewed, err := store2.RenewLease(ctx, j.ID, ref, 30*time.Second)
+	if err != nil {
+		t.Fatalf("RenewLease() tras reabrir error = %v", err)
+	}
+	if want := later.Add(30 * time.Second); !renewed.LeaseExpiresAt.Equal(
+		want,
+	) {
+		t.Fatalf(
+			"expiry renovada = %v, want %v",
+			renewed.LeaseExpiresAt, want,
+		)
+	}
+
+	// La autorización persiste: el ref recuperado sigue sirviendo.
 	started, err := store2.StartWithLease(ctx, j.ID, ref)
 	if err != nil {
 		t.Fatalf("StartWithLease() tras reabrir error = %v", err)

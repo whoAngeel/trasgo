@@ -57,6 +57,21 @@ const startJobSQL = `
 	  AND lease_token = ?
 	  AND lease_expires_at > ?`
 
+// updateProgressSQL actualiza el progreso solo si la autorización sigue
+// vigente y el nuevo valor no retrocede.
+const updateProgressSQL = `
+	UPDATE jobs
+	SET
+		progress = ?,
+		updated_at = ?
+	WHERE id = ?
+	  AND state = 'running'
+	  AND worker_id = ?
+	  AND attempt = ?
+	  AND lease_token = ?
+	  AND lease_expires_at > ?
+	  AND progress <= ?`
+
 // AcquireWithLease reserva un job pendiente o recupera el lease vigente de una
 // solicitud idempotente.
 //
@@ -76,7 +91,7 @@ func (s *JobStore) AcquireWithLease(
 	requestID string,
 	ttl time.Duration,
 ) (job.Job, error) {
-	if ttl <= 0 {
+	if ttl < time.Millisecond {
 		return job.Job{}, job.ErrInvalidLeaseTTL
 	}
 	if strings.TrimSpace(workerID) == "" {
@@ -171,7 +186,7 @@ func (s *JobStore) RenewLease(
 	ref job.LeaseRef,
 	ttl time.Duration,
 ) (job.Job, error) {
-	if ttl <= 0 {
+	if ttl < time.Millisecond {
 		return job.Job{}, job.ErrInvalidLeaseTTL
 	}
 
@@ -288,6 +303,79 @@ func (s *JobStore) StartWithLease(
 	}
 
 	return started, nil
+}
+
+// UpdateProgressWithLease actualiza el progreso de un job en ejecución.
+//
+// Repetir el mismo porcentaje no escribe: se devuelve el job tras validar la
+// autorización.
+func (s *JobStore) UpdateProgressWithLease(
+	ctx context.Context,
+	jobID string,
+	ref job.LeaseRef,
+	progress uint32,
+) (job.Job, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return job.Job{}, fmt.Errorf("begin update progress: %w", err)
+	}
+	defer tx.Rollback()
+
+	now := s.currentTime()
+
+	j, err := getJob(ctx, tx, jobID)
+	if err != nil {
+		return job.Job{}, err
+	}
+
+	if j.State.IsTerminal() {
+		return job.Job{}, job.ErrJobTerminal
+	}
+
+	if err := job.ValidateLease(j, ref, now); err != nil {
+		return job.Job{}, err
+	}
+
+	if j.State != job.StateRunning {
+		return job.Job{}, job.ErrInvalidTransition
+	}
+
+	if progress > 100 || progress < j.Progress {
+		return job.Job{}, job.ErrInvalidProgress
+	}
+
+	// Repetir el mismo porcentaje no requiere escritura.
+	if progress == j.Progress {
+		return j, nil
+	}
+
+	row := tx.QueryRowContext(
+		ctx,
+		updateProgressSQL+" RETURNING "+jobColumns,
+		int64(progress),
+		now.UnixMilli(),
+		jobID,
+		ref.WorkerID,
+		int64(ref.Attempt),
+		ref.Token,
+		now.UnixMilli(),
+		int64(progress),
+	)
+
+	updated, err := scanJob(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return job.Job{}, job.ErrInvalidProgress
+		}
+
+		return job.Job{}, translateWriteError(writeOpProgress, err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return job.Job{}, fmt.Errorf("commit update progress: %w", err)
+	}
+
+	return updated, nil
 }
 
 func workerHasActiveJob(

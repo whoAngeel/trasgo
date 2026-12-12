@@ -39,4 +39,30 @@ type Repository interface {
 		jobID string,
 		ref LeaseRef,
 	) (Job, error)
+
+	UpdateProgressWithLease(
+		ctx context.Context,
+		jobID string,
+		ref LeaseRef,
+		progress uint32,
+	) (Job, error)
+
+	CompleteWithLease(
+		ctx context.Context,
+		jobID string,
+		ref LeaseRef,
+		result string,
+	) (Job, error)
+
+	FailWithLease(
+		ctx context.Context,
+		jobID string,
+		ref LeaseRef,
+		reason string,
+	) (Job, error)
+
+	ReapExpiredLeases(
+		ctx context.Context,
+		maxAttempts uint64,
+	) ([]Job, error)
 }

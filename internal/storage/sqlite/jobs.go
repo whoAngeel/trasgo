@@ -22,6 +22,9 @@ const (
 	writeOpAcquire
 	writeOpRenew
 	writeOpStart
+	writeOpProgress
+	writeOpComplete
+	writeOpFail
 )
 
 // errStorageBusy indica contención de almacenamiento, no datos inválidos.
