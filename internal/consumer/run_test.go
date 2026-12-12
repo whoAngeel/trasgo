@@ -45,6 +45,21 @@ func (b *fakeBatch) Error() error {
 	return b.err
 }
 
+type fakeMsg struct {
+	jetstream.Msg
+	data    []byte
+	touched bool
+}
+
+func (m *fakeMsg) Data() []byte {
+	m.touched = true
+	return m.data
+}
+
+func (m *fakeMsg) Term() error {
+	return nil
+}
+
 func newRunTestConsumer(broker jetstream.Consumer) *Consumer {
 	return &Consumer{
 		broker:   broker,
@@ -95,6 +110,33 @@ func TestRunReturnsBatchError(t *testing.T) {
 	err := newRunTestConsumer(broker).Run(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "fetch batch") {
 		t.Fatalf("Run() error = %v, want a fetch batch error", err)
+	}
+}
+
+func TestRunStopsBeforeDeliveryWhenCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	msg := &fakeMsg{
+		data: []byte(`{"version":1,"job_id":"job-1"}`),
+	}
+
+	broker := &fakeBroker{}
+	broker.fetch = func(
+		int,
+		...jetstream.FetchOpt,
+	) (jetstream.MessageBatch, error) {
+		// La sesión se cancela mientras el batch está en vuelo.
+		cancel()
+		return &fakeBatch{messages: []jetstream.Msg{msg}}, nil
+	}
+
+	err := newRunTestConsumer(broker).Run(ctx)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run() error = %v, want %v", err, context.Canceled)
+	}
+	if msg.touched {
+		t.Fatal("handleDelivery() no debe iniciarse con la sesión cancelada")
 	}
 }
 

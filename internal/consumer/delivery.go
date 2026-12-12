@@ -211,13 +211,6 @@ func (c *Consumer) executeGranted(
 	jobID := assignment.GetJobId()
 	ref := leaseRef(acquired.GetLease())
 
-	log.Printf(
-		"consumer: job started worker=%s job_id=%s attempt=%d",
-		c.config.WorkerID,
-		jobID,
-		ref.GetAttempt(),
-	)
-
 	execDeadline, ok := c.executionDeadline(
 		fetchedAt,
 		acquired.GetLease(),
@@ -250,6 +243,14 @@ func (c *Consumer) executeGranted(
 		log.Printf("consumer: start job %s: %v", jobID, err)
 		return c.retryLater(msg)
 	}
+
+	// Solo registramos el hecho después de que StartJob fue aceptado.
+	log.Printf(
+		"consumer: job started worker=%s job_id=%s attempt=%d",
+		c.config.WorkerID,
+		jobID,
+		ref.GetAttempt(),
+	)
 
 	// Se ejecutan los datos autorizados por el coordinador, no los del
 	// mensaje del broker.
@@ -287,6 +288,20 @@ func (c *Consumer) executeGranted(
 		)
 		return ctx.Err()
 	}
+
+	// La cancelación es cooperativa: el executor puede devolver éxito tras
+	// agotarse su presupuesto. No aceptamos un resultado fuera de deadline.
+	if err := execCtx.Err(); err != nil {
+		log.Printf(
+			"consumer: execution budget exhausted worker=%s job_id=%s duration=%s err=%v",
+			c.config.WorkerID,
+			jobID,
+			execDuration,
+			err,
+		)
+		return nil
+	}
+
 	if execErr != nil &&
 		(errors.Is(execErr, context.Canceled) ||
 			errors.Is(execErr, context.DeadlineExceeded)) {

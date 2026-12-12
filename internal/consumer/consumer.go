@@ -275,6 +275,10 @@ func (c *Consumer) Run(ctx context.Context) error {
 		}
 
 		for msg := range batch.Messages() {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+
 			if err := c.handleDelivery(ctx, msg); err != nil {
 				return err
 			}
