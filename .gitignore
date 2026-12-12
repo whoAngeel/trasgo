@@ -35,6 +35,12 @@ gen/
 /server
 /client
 
+# SQLite local (se crea al arrancar el coordinador)
+data/
+*.db
+*.db-wal
+*.db-shm
+
 # Editors / OS
 .idea/
 .vscode/

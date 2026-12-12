@@ -205,6 +205,21 @@ func (s *workerServer) GetWorker(
 }
 
 func main() {
+	ctx, stop := signal.NotifyContext(
+		context.Background(),
+		os.Interrupt,
+		syscall.SIGTERM,
+	)
+	defer stop()
+
+	// El almacenamiento debe estar disponible antes de aceptar trabajos.
+	// Si la apertura o una migración fallan, no se abren los servidores.
+	db, err := openStorage(ctx)
+	if err != nil {
+		log.Fatalf("init storage: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
 	listener, err := net.Listen("tcp", "127.0.0.1:50051")
 	if err != nil {
 		log.Fatal(err)
@@ -212,14 +227,8 @@ func main() {
 
 	server := grpc.NewServer()
 	registry := worker.NewRegistry()
+	// TODO: sustituir por el repositorio SQLite cuando esté implementado.
 	jobStore := job.NewStore()
-
-	ctx, stop := signal.NotifyContext(
-		context.Background(),
-		os.Interrupt,
-		syscall.SIGTERM,
-	)
-	defer stop()
 
 	nc, err := nats.Connect(
 		nats.DefaultURL,

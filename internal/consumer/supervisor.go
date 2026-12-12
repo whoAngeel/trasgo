@@ -20,6 +20,10 @@ import (
 // tiempo. No debe convertirse en FailJob ni en ACK.
 var errExecutionInterrupted = errors.New("execution interrupted")
 
+// errStartFailed indica que StartJob no fue aceptado. Nada se ejecutó, así que
+// la entrega puede reintentarse; nunca debe confirmarse.
+var errStartFailed = errors.New("start job")
+
 // executionState serializa las operaciones de control de una ejecución.
 //
 // RenewLease y CompleteJob/FailJob compiten por el mismo mutex. Así evitamos
@@ -66,7 +70,12 @@ func (c *Consumer) supervise(
 	taskCtx, cancel := context.WithTimeout(ctx, c.config.MaxExecutionTime)
 	defer cancel()
 
-	renewalCtx, stopRenewals := context.WithCancel(taskCtx)
+	g, runCtx := errgroup.WithContext(taskCtx)
+
+	// renewalCtx desciende de runCtx: un fallo de cualquier renovación cancela
+	// también a la otra, no solo al executor. stopRenewals permite detenerlas
+	// de forma independiente tras una finalización confirmada.
+	renewalCtx, stopRenewals := context.WithCancel(runCtx)
 	defer stopRenewals()
 
 	var (
@@ -74,8 +83,6 @@ func (c *Consumer) supervise(
 		renewals  sync.WaitGroup
 		commitErr error
 	)
-
-	g, runCtx := errgroup.WithContext(taskCtx)
 
 	jobID := acquired.GetAssignment().GetJobId()
 
@@ -98,7 +105,6 @@ func (c *Consumer) supervise(
 		defer cancel()
 		commitErr = c.executeAndCommit(
 			runCtx,
-			msg,
 			acquired,
 			&state,
 			func() {
@@ -124,15 +130,35 @@ func (c *Consumer) supervise(
 		)
 	}
 
-	return commitErr
+	return supervisionResult(commitErr, &state)
+}
+
+// supervisionResult aplica el invariante final: una entrega solo puede darse
+// por resuelta si la finalización quedó confirmada. Si executeAndCommit
+// devolviera nil sin marcar committed, no confiamos en ese nil.
+func supervisionResult(
+	commitErr error,
+	state *executionState,
+) error {
+	if commitErr != nil {
+		return commitErr
+	}
+	if !state.isCommitted() {
+		return errNoAcknowledge
+	}
+
+	return nil
 }
 
 // executeAndCommit corre StartJob, el executor y la finalización. Las
 // renovaciones de lease se serializan con CompleteJob/FailJob; se detienen
 // justo antes del DoubleAck.
+//
+// No resuelve la entrega del broker (NAK/ACK): eso pertenece al consumer. Si
+// StartJob falla, devuelve un error explícito para que la entrega no se
+// confunda con un éxito.
 func (c *Consumer) executeAndCommit(
 	ctx context.Context,
-	msg jetstream.Msg,
 	acquired *pb.AcquireJobResponse,
 	state *executionState,
 	stopRenewals func(),
@@ -154,8 +180,7 @@ func (c *Consumer) executeAndCommit(
 			return ctx.Err()
 		}
 
-		log.Printf("consumer: start job %s: %v", jobID, err)
-		return c.retryLater(msg)
+		return fmt.Errorf("%w: %w", errStartFailed, err)
 	}
 
 	// Solo registramos el hecho después de que StartJob fue aceptado.

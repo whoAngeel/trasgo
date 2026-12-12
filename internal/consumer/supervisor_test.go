@@ -21,6 +21,7 @@ type supervisorMsg struct {
 	inProgress    atomic.Int32
 	inProgressErr error
 	acks          atomic.Int32
+	naks          atomic.Int32
 }
 
 func (m *supervisorMsg) InProgress() error {
@@ -30,6 +31,16 @@ func (m *supervisorMsg) InProgress() error {
 
 func (m *supervisorMsg) DoubleAck(context.Context) error {
 	m.acks.Add(1)
+	return nil
+}
+
+func (m *supervisorMsg) Nak() error {
+	m.naks.Add(1)
+	return nil
+}
+
+func (m *supervisorMsg) NakWithDelay(time.Duration) error {
+	m.naks.Add(1)
 	return nil
 }
 
@@ -57,6 +68,10 @@ type supervisorClient struct {
 	// en cuanto CompleteJob se acepta. Cualquier RenewLease posterior falla.
 	invalidateLeaseOnComplete bool
 	leaseInvalidated          atomic.Bool
+
+	// renewStarted se señaliza (no bloqueante) en cada RenewLease. Permite a
+	// las pruebas esperar a una renovación real sin sleeps.
+	renewStarted chan struct{}
 
 	active    atomic.Int32
 	maxActive atomic.Int32
@@ -133,6 +148,12 @@ func (f *supervisorClient) RenewLease(
 	defer f.leave()
 
 	f.renewCalls.Add(1)
+	if f.renewStarted != nil {
+		select {
+		case f.renewStarted <- struct{}{}:
+		default:
+		}
+	}
 	if f.leaseInvalidated.Load() {
 		return nil, status.Error(
 			codes.PermissionDenied,
@@ -280,26 +301,156 @@ func TestSuperviseSerializesRenewalAndFinalization(t *testing.T) {
 	}
 }
 
-// TestSupervisorCommitRenewalRace fija la carrera entre una finalización
-// confirmada y una renovación de lease pendiente.
+// TestSupervisorCommitRenewalRace fija de forma determinista la carrera entre
+// una finalización confirmada y una renovación de lease.
 //
-// CompleteJob se acepta mientras la goroutine de renovación espera el mutex de
-// executionState. Al liberarse, la renovación ve committed=true y termina sin
-// llamar a RenewLease. Si la serialización se rompiera, la renovación llegaría
-// después de que el coordinador invalidó el lease, errgroup cancelaría el
-// contexto y supervise() devolvería un error aunque el job ya estuviera
-// completado.
+// Espera a una renovación real (canal, sin sleeps para forzar el orden), luego
+// publica committed bajo el mismo mutex que consulta renewLeaseLoop. A partir
+// de ahí la renovación debe terminar sin llamar a RenewLease. Si el chequeo de
+// committed faltara, el siguiente RenewLease fallaría (lease invalidado) y el
+// loop devolvería error.
 func TestSupervisorCommitRenewalRace(t *testing.T) {
 	client := &supervisorClient{
-		completeDelay:             50 * time.Millisecond,
 		invalidateLeaseOnComplete: true,
+		renewStarted:              make(chan struct{}, 1),
+	}
+	state := &executionState{}
+	c := &Consumer{
+		coordinator: client,
+		config: Config{
+			LeaseRenewInterval: 50 * time.Millisecond,
+			RPCTimeout:         50 * time.Millisecond,
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- c.renewLeaseLoop(
+			ctx,
+			"job-1",
+			testSupervisorLease(),
+			state,
+		)
+	}()
+
+	select {
+	case <-client.renewStarted:
+	case <-time.After(time.Second):
+		t.Fatal("renewLeaseLoop no llegó a renovar")
+	}
+
+	// Finalización confirmada: committed se publica bajo el mismo mutex que
+	// consulta renewLeaseLoop antes de renovar.
+	state.mu.Lock()
+	state.committed = true
+	state.mu.Unlock()
+	client.leaseInvalidated.Store(true)
+
+	before := client.renewCalls.Load()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("renewLeaseLoop() error = %v, want nil", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("renewLeaseLoop no se detuvo tras el commit")
+	}
+
+	if got := client.renewCalls.Load(); got != before {
+		t.Fatalf("RenewLease llamado tras el commit: %d -> %d", before, got)
+	}
+}
+
+// TestSupervisorStartFailureDoesNotAck verifica el defecto corregido: un
+// StartJob fallido nunca produce DoubleAck.
+func TestSupervisorStartFailureDoesNotAck(t *testing.T) {
+	client := &supervisorClient{
+		startErr: status.Error(codes.Unavailable, "coordinator down"),
 	}
 	msg := &supervisorMsg{}
 	c := newSupervisorTestConsumer(client)
+
+	err := c.executeGranted(
+		context.Background(),
+		msg,
+		validGrantedResponse("job-1"),
+	)
+	if !errors.Is(err, errStartFailed) {
+		t.Fatalf("error = %v, want errStartFailed", err)
+	}
+	if msg.acks.Load() != 0 {
+		t.Fatalf("DoubleAck calls = %d, want 0", msg.acks.Load())
+	}
+	if client.completeCalls.Load() != 0 || client.failCalls.Load() != 0 {
+		t.Fatal("no debe finalizar si StartJob no fue aceptado")
+	}
+}
+
+// TestResolveGrantedRetriesStartFailure valida que, ante un StartJob fallido,
+// el consumer hace NAK y nunca ACK.
+func TestResolveGrantedRetriesStartFailure(t *testing.T) {
+	client := &supervisorClient{
+		startErr: status.Error(codes.Unavailable, "coordinator down"),
+	}
+	msg := &supervisorMsg{}
+	c := newSupervisorTestConsumer(client)
+
+	err := c.resolveGranted(
+		context.Background(),
+		msg,
+		validGrantedResponse("job-1"),
+	)
+	if err != nil {
+		t.Fatalf("resolveGranted() error = %v, want nil", err)
+	}
+	if msg.acks.Load() != 0 {
+		t.Fatalf("DoubleAck calls = %d, want 0", msg.acks.Load())
+	}
+	if msg.naks.Load() != 1 {
+		t.Fatalf("Nak calls = %d, want 1", msg.naks.Load())
+	}
+}
+
+// TestSupervisorRequiresConfirmedCommit valida el guard defensivo: sin
+// committed no se considera exitosa la supervisión.
+func TestSupervisorRequiresConfirmedCommit(t *testing.T) {
+	if err := supervisionResult(nil, &executionState{}); !errors.Is(
+		err,
+		errNoAcknowledge,
+	) {
+		t.Fatalf("sin commit: error = %v, want errNoAcknowledge", err)
+	}
+
+	if err := supervisionResult(
+		nil,
+		&executionState{committed: true},
+	); err != nil {
+		t.Fatalf("con commit: error = %v, want nil", err)
+	}
+
+	boom := errors.New("boom")
+	if err := supervisionResult(boom, &executionState{}); !errors.Is(
+		err,
+		boom,
+	) {
+		t.Fatalf("commitErr: error = %v, want %v", err, boom)
+	}
+}
+
+// TestSupervisorRenewalFailureCancelsOtherRenewals valida que un fallo de una
+// renovación detiene también a la otra.
+func TestSupervisorRenewalFailureCancelsOtherRenewals(t *testing.T) {
+	client := &supervisorClient{renewErr: errors.New("lease renewal failed")}
+	msg := &supervisorMsg{}
+	c := newSupervisorTestConsumer(client)
 	c.executor = &fakeJobExecutor{
-		run: func(context.Context) (string, error) {
-			time.Sleep(20 * time.Millisecond)
-			return "done", nil
+		run: func(ctx context.Context) (string, error) {
+			<-ctx.Done()
+			return "", ctx.Err()
 		},
 	}
 
@@ -308,20 +459,43 @@ func TestSupervisorCommitRenewalRace(t *testing.T) {
 		msg,
 		validGrantedResponse("job-1"),
 	)
-	if err != nil {
-		t.Fatalf("executeGranted() error = %v, want nil", err)
+	if !errors.Is(err, errExecutionInterrupted) {
+		t.Fatalf("error = %v, want errExecutionInterrupted", err)
 	}
-	if client.completeCalls.Load() != 1 {
-		t.Fatalf("CompleteJob calls = %d, want 1", client.completeCalls.Load())
+
+	before := msg.inProgress.Load()
+	time.Sleep(20 * time.Millisecond)
+	if after := msg.inProgress.Load(); after != before {
+		t.Fatalf(
+			"InProgress siguió tras el fallo: %d -> %d",
+			before,
+			after,
+		)
 	}
-	if msg.acks.Load() != 1 {
-		t.Fatalf("DoubleAck calls = %d, want 1", msg.acks.Load())
+}
+
+// TestSupervisorCommitResponseLost valida que un resultado incierto no se
+// confirma y no se reejecuta.
+func TestSupervisorCommitResponseLost(t *testing.T) {
+	client := &supervisorClient{
+		completeErr: status.Error(codes.DeadlineExceeded, "response lost"),
 	}
-	if client.renewCalls.Load() == 0 {
-		t.Fatal("expected at least one RenewLease during execution")
+	msg := &supervisorMsg{}
+	c := newSupervisorTestConsumer(client)
+
+	err := c.executeGranted(
+		context.Background(),
+		msg,
+		validGrantedResponse("job-1"),
+	)
+	if !errors.Is(err, errFinalizationUncertain) {
+		t.Fatalf("error = %v, want errFinalizationUncertain", err)
 	}
-	if !client.leaseInvalidated.Load() {
-		t.Fatal("CompleteJob should have invalidated the lease")
+	if msg.acks.Load() != 0 {
+		t.Fatalf("DoubleAck calls = %d, want 0", msg.acks.Load())
+	}
+	if got := client.completeCalls.Load(); got != finalizeAttempts {
+		t.Fatalf("CompleteJob calls = %d, want %d", got, finalizeAttempts)
 	}
 }
 

@@ -23,6 +23,11 @@ const finalizeAttempts = 3
 // quedar recuperable por el Reaper (interrupción o pérdida de autorización).
 var errNoAcknowledge = errors.New("delivery not acknowledged")
 
+// errFinalizationUncertain indica que CompleteJob/FailJob no obtuvo una
+// respuesta concluyente. No se confirma la entrega y no se reejecuta: la
+// redelivery resolverá el resultado (ALREADY_TERMINAL o recuperación).
+var errFinalizationUncertain = errors.New("finalization uncertain")
+
 // handleDelivery resuelve una entrega del broker.
 //
 // El mensaje es solo un disparador: la fuente de verdad es el job del
@@ -134,13 +139,32 @@ func (c *Consumer) resolveGranted(
 		// La sesión se canceló: detener el consumer.
 		return ctx.Err()
 	}
+
+	sequence, delivered := deliveryFields(msg)
+	jobID := acquired.GetAssignment().GetJobId()
+
+	if errors.Is(err, errStartFailed) {
+		// Nada se ejecutó: reintentar la entrega con retraso. El NAK nunca
+		// convive con un ACK porque executeGranted no confirmó.
+		log.Printf(
+			"consumer: start failed, retrying delivery worker=%s job_id=%s stream_sequence=%d num_delivered=%d err=%v",
+			c.config.WorkerID,
+			jobID,
+			sequence,
+			delivered,
+			err,
+		)
+		return c.retryLater(msg)
+	}
+
 	if errors.Is(err, errNoAcknowledge) ||
-		errors.Is(err, errExecutionInterrupted) {
-		sequence, delivered := deliveryFields(msg)
+		errors.Is(err, errExecutionInterrupted) ||
+		errors.Is(err, errFinalizationUncertain) {
+		// No confirmar; la redelivery o el Reaper recuperan el job.
 		log.Printf(
 			"consumer: delivery left unacknowledged worker=%s job_id=%s stream_sequence=%d num_delivered=%d err=%v",
 			c.config.WorkerID,
-			acquired.GetAssignment().GetJobId(),
+			jobID,
 			sequence,
 			delivered,
 			err,
@@ -327,7 +351,15 @@ func (c *Consumer) classifyFinalizationError(
 		return fmt.Errorf("%w: %w", errNoAcknowledge, err)
 	}
 
-	return err
+	// Resultado incierto: no confirmar y no reejecutar. La redelivery
+	// resolverá el resultado (ALREADY_TERMINAL o recuperación por el Reaper).
+	log.Printf(
+		"consumer: %s result uncertain for job %s: %v",
+		operation,
+		jobID,
+		err,
+	)
+	return fmt.Errorf("%w: %w", errFinalizationUncertain, err)
 }
 
 func isAuthorizationLost(err error) bool {
