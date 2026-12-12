@@ -6,13 +6,12 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/errgroup"
 
 	pb "github.com/whoAngeel/worker/gen/worker/v1"
-	"github.com/whoAngeel/worker/internal/executor"
+	"github.com/whoAngeel/worker/internal/consumer"
 )
 
 func heartbeatLoop(
@@ -20,7 +19,7 @@ func heartbeatLoop(
 	req *pb.RegisterWorkerRequest,
 	interval time.Duration,
 	outbound chan *pb.WorkerMessage,
-	busy *atomic.Bool,
+	busy func() bool,
 ) error {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -32,7 +31,7 @@ func heartbeatLoop(
 
 		case <-ticker.C:
 			state := pb.WorkerState_WORKER_STATE_IDLE
-			if busy.Load() {
+			if busy() {
 				state = pb.WorkerState_WORKER_STATE_BUSY
 			}
 
@@ -59,7 +58,6 @@ func sendLoop(
 	stream pb.WorkerService_ConnectClient,
 	outbound <-chan *pb.WorkerMessage,
 ) error {
-
 	for {
 		select {
 		case <-ctx.Done():
@@ -78,26 +76,20 @@ func sendLoop(
 }
 
 func receiveLoop(
-	ctx context.Context,
 	stream pb.WorkerService_ConnectClient,
 	activity chan<- struct{},
-	tasks chan executor.Task,
-	busy *atomic.Bool,
 ) error {
-
 	for {
 		msg, err := stream.Recv()
 
 		if errors.Is(err, io.EOF) {
 			return errors.New("coordinator closed stream")
 		}
-
 		if err != nil {
 			return fmt.Errorf("receive message: %w", err)
 		}
 
 		switch payload := msg.GetPayload().(type) {
-
 		case *pb.CoordinatorMessage_HeartbeatAck:
 			log.Printf(
 				"Heartbeat acknowledged: %d",
@@ -108,49 +100,10 @@ func receiveLoop(
 			default:
 			}
 
-		case *pb.CoordinatorMessage_JobAssignment:
-			assignment := payload.JobAssignment
-
-			if !busy.CompareAndSwap(false, true) {
-				return errors.New("received assignment while worker is busy")
-			}
-
-			task := executor.Task{
-				ID:    assignment.GetJobId(),
-				Type:  assignment.GetJobType(),
-				Input: assignment.GetInput(),
-			}
-			select {
-			case tasks <- task:
-				log.Printf("job accepted: %s", task.ID)
-			case <-ctx.Done():
-				busy.Store(false)
-				return ctx.Err()
-			}
-			log.Printf("job received: id:%s type=%s input=%s",
-				assignment.GetJobId(),
-				assignment.GetJobType(),
-				assignment.GetInput())
-
 		default:
-			log.Printf(
-				"Unknown coordinator message: %T",
-				payload,
-			)
+			// La asignación de trabajos ya no viaja por este stream.
+			log.Printf("Unknown coordinator message: %T", payload)
 		}
-	}
-}
-
-func publish(
-	ctx context.Context,
-	outbound chan<- *pb.WorkerMessage,
-	msg *pb.WorkerMessage,
-) error {
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case outbound <- msg:
-		return nil
 	}
 }
 
@@ -159,9 +112,13 @@ func runStream(
 	client pb.WorkerServiceClient,
 	req *pb.RegisterWorkerRequest,
 	interval time.Duration,
+	jobConsumer *consumer.Consumer,
 ) error {
 	if interval <= 0 {
 		return errors.New("invalid heartbeat interval")
+	}
+	if jobConsumer == nil {
+		return errors.New("job consumer is required")
 	}
 
 	g, streamCtx := errgroup.WithContext(ctx)
@@ -174,14 +131,9 @@ func runStream(
 	outbound := make(chan *pb.WorkerMessage, 8)
 	activity := make(chan struct{}, 1)
 
-	tasks := make(chan executor.Task, 1)
-	exec := executor.New()
-
-	var busy atomic.Bool
-
 	g.Go(func() error {
 		return heartbeatLoop(
-			streamCtx, req, interval, outbound, &busy,
+			streamCtx, req, interval, outbound, jobConsumer.Busy,
 		)
 	})
 
@@ -190,15 +142,17 @@ func runStream(
 	})
 
 	g.Go(func() error {
-		return receiveLoop(streamCtx, stream, activity, tasks, &busy)
+		return receiveLoop(stream, activity)
 	})
 
 	g.Go(func() error {
 		return watchdogLoop(streamCtx, activity, 3*interval)
 	})
 
+	// El consumer comparte streamCtx: si el watchdog detecta pérdida de
+	// comunicación, se cancela también el procesamiento en curso.
 	g.Go(func() error {
-		return executorLoop(streamCtx, exec, req.GetWorkerId(), tasks, outbound, &busy)
+		return jobConsumer.Run(streamCtx)
 	})
 
 	return g.Wait()

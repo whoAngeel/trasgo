@@ -130,6 +130,11 @@ func New(
 	}, nil
 }
 
+// Busy reports whether a job is currently being executed.
+func (c *Consumer) Busy() bool {
+	return c.busy.Load()
+}
+
 // Open conecta a NATS, recupera el consumer existente y abre el canal gRPC
 // contra el coordinador. Debe invocarse una sola vez al arrancar el worker.
 //
@@ -142,19 +147,89 @@ func Open(ctx context.Context, config Config) (*Consumer, error) {
 		return nil, err
 	}
 
+	conn, err := grpc.NewClient(
+		config.CoordinatorAddr,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	)
+	if err != nil {
+		return nil, fmt.Errorf(
+			"dial coordinator %q: %w",
+			config.CoordinatorAddr,
+			err,
+		)
+	}
+
+	c, err := OpenWithClient(
+		ctx,
+		config,
+		pb.NewWorkerServiceClient(conn),
+	)
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+
+	// Open posee también la conexión gRPC y la cierra en Close.
+	c.conn = conn
+
+	return c, nil
+}
+
+// OpenWithClient conecta a NATS y recupera el consumer existente reutilizando
+// el cliente gRPC del llamador. La conexión gRPC sigue siendo propiedad del
+// llamador; Close solo libera NATS.
+func OpenWithClient(
+	ctx context.Context,
+	config Config,
+	coordinator pb.WorkerServiceClient,
+) (*Consumer, error) {
+	config = config.withDefaults()
+
+	if err := config.Validate(); err != nil {
+		return nil, err
+	}
+	if coordinator == nil {
+		return nil, errors.New("coordinator client is required")
+	}
+
+	nc, broker, err := openNATS(ctx, config)
+	if err != nil {
+		return nil, err
+	}
+
+	c, err := New(broker, coordinator, executor.New(), config)
+	if err != nil {
+		nc.Close()
+		return nil, err
+	}
+
+	c.nc = nc
+
+	return c, nil
+}
+
+// openNATS abre la conexión NATS y recupera el consumer durable existente.
+func openNATS(
+	ctx context.Context,
+	config Config,
+) (*nats.Conn, jetstream.Consumer, error) {
 	nc, err := nats.Connect(
 		config.NATSURL,
 		nats.Name(config.WorkerID),
 		nats.Timeout(natsConnectTimeout),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("connect nats %q: %w", config.NATSURL, err)
+		return nil, nil, fmt.Errorf(
+			"connect nats %q: %w",
+			config.NATSURL,
+			err,
+		)
 	}
 
 	js, err := jetstream.New(nc)
 	if err != nil {
 		nc.Close()
-		return nil, fmt.Errorf("create jetstream client: %w", err)
+		return nil, nil, fmt.Errorf("create jetstream client: %w", err)
 	}
 
 	lookupCtx, cancel := context.WithTimeout(ctx, consumerLookupTimeout)
@@ -166,43 +241,14 @@ func Open(ctx context.Context, config Config) (*Consumer, error) {
 	cancel()
 	if err != nil {
 		nc.Close()
-		return nil, fmt.Errorf(
+		return nil, nil, fmt.Errorf(
 			"lookup consumer %q: %w",
 			messaging.ConsumerName,
 			err,
 		)
 	}
 
-	conn, err := grpc.NewClient(
-		config.CoordinatorAddr,
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-	)
-	if err != nil {
-		nc.Close()
-		return nil, fmt.Errorf(
-			"dial coordinator %q: %w",
-			config.CoordinatorAddr,
-			err,
-		)
-	}
-
-	c, err := New(
-		broker,
-		pb.NewWorkerServiceClient(conn),
-		executor.New(),
-		config,
-	)
-	if err != nil {
-		_ = conn.Close()
-		nc.Close()
-		return nil, err
-	}
-
-	// New no posee las conexiones; Open sí, para poder cerrarlas en Close.
-	c.nc = nc
-	c.conn = conn
-
-	return c, nil
+	return nc, broker, nil
 }
 
 // Run consume entregas hasta que ctx se cancele.
@@ -234,8 +280,8 @@ func (c *Consumer) Run(ctx context.Context) error {
 	return ctx.Err()
 }
 
-// Close libera las conexiones abiertas por Open. Es seguro llamarlo varias
-// veces: las conexiones se cierran una sola vez.
+// Close libera las conexiones NATS y, si Open las creó, también la gRPC.
+// Es seguro llamarlo varias veces: las conexiones se cierran una sola vez.
 func (c *Consumer) Close() error {
 	if c == nil {
 		return nil

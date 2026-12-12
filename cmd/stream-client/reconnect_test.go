@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -57,7 +56,13 @@ func TestHeartbeatLoopCanceled(t *testing.T) {
 	const interval = 10 * time.Millisecond
 
 	go func() {
-		errCh <- heartbeatLoop(ctx, req, interval, outbound, new(atomic.Bool))
+		errCh <- heartbeatLoop(
+			ctx,
+			req,
+			interval,
+			outbound,
+			func() bool { return false },
+		)
 	}()
 
 	time.Sleep(5 * interval)

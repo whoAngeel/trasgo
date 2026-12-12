@@ -7,6 +7,7 @@ import (
 	"time"
 
 	pb "github.com/whoAngeel/worker/gen/worker/v1"
+	"github.com/whoAngeel/worker/internal/consumer"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -38,6 +39,16 @@ func runWorker(
 	)
 	backoff := initialBackoff
 
+	// El consumer se abre una sola vez y se reutiliza entre reconexiones.
+	var jobConsumer *consumer.Consumer
+	defer func() {
+		if jobConsumer != nil {
+			if err := jobConsumer.Close(); err != nil {
+				log.Printf("Consumer close failed: %v", err)
+			}
+		}
+	}()
+
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -56,14 +67,31 @@ func runWorker(
 
 			log.Printf("Registered: %s", registered.GetWorkerId())
 
-			startedAt := time.Now()
+			// El consumer se inicia después de registrar correctamente el
+			// worker y reutiliza el mismo cliente gRPC de la sesión.
+			if jobConsumer == nil {
+				jobConsumer, err = consumer.OpenWithClient(
+					ctx,
+					consumer.Config{
+						WorkerID: req.GetWorkerId(),
+					},
+					client,
+				)
+				if err != nil {
+					log.Printf("Consumer setup failed: %v", err)
+				}
+			}
 
-			err = runStream(
-				ctx, client, req, interval,
-			)
+			if err == nil {
+				startedAt := time.Now()
 
-			if time.Since(startedAt) >= stableSession {
-				backoff = initialBackoff
+				err = runStream(
+					ctx, client, req, interval, jobConsumer,
+				)
+
+				if time.Since(startedAt) >= stableSession {
+					backoff = initialBackoff
+				}
 			}
 		}
 		if ctx.Err() != nil {

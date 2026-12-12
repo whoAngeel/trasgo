@@ -1,6 +1,8 @@
 package consumer
 
 import (
+	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -81,6 +83,30 @@ func TestNewRejectsMissingBroker(t *testing.T) {
 	)
 	if err == nil {
 		t.Fatal("New() error = nil, want error for nil broker")
+	}
+}
+
+func TestBusyReportsState(t *testing.T) {
+	c := &Consumer{busy: new(atomic.Bool)}
+
+	if c.Busy() {
+		t.Fatal("Busy() = true, want false")
+	}
+
+	c.busy.Store(true)
+	if !c.Busy() {
+		t.Fatal("Busy() = false, want true")
+	}
+}
+
+func TestOpenWithClientRejectsNilCoordinator(t *testing.T) {
+	_, err := OpenWithClient(
+		context.Background(),
+		Config{WorkerID: "desktop-01"},
+		nil,
+	)
+	if err == nil {
+		t.Fatal("OpenWithClient() error = nil, want error")
 	}
 }
 
