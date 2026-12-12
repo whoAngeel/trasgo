@@ -190,29 +190,6 @@ func TestFailJobAuthorizationLossNotAcknowledged(t *testing.T) {
 	}
 }
 
-func TestExecuteGrantedInterruptionDoesNotFailJob(t *testing.T) {
-	fake := &fakeFinalizeClient{}
-	c := newFinalizeTestConsumer(fake)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	err := c.executeGranted(
-		ctx,
-		nil,
-		validGrantedResponse("job-1"),
-	)
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("executeGranted() error = %v, want %v", err, context.Canceled)
-	}
-	if fake.failCalls != 0 {
-		t.Fatalf("FailJob calls = %d, want 0", fake.failCalls)
-	}
-	if fake.completeCalls != 0 {
-		t.Fatalf("CompleteJob calls = %d, want 0", fake.completeCalls)
-	}
-}
-
 func TestIsAuthorizationLost(t *testing.T) {
 	tests := []struct {
 		name string

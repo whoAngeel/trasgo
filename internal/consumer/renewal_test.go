@@ -93,6 +93,7 @@ func TestNextLeaseRenewal(t *testing.T) {
 
 func TestRenewDeliveryLoopRenewsAndStops(t *testing.T) {
 	msg := &supervisorMsg{}
+	committing := new(atomic.Bool)
 	c := &Consumer{
 		config: Config{
 			AckRenewInterval: 5 * time.Millisecond,
@@ -102,7 +103,7 @@ func TestRenewDeliveryLoopRenewsAndStops(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- c.renewDeliveryLoop(ctx, msg)
+		done <- c.renewDeliveryLoop(ctx, msg, committing)
 	}()
 
 	waitForCounter(t, &msg.inProgress, 2)
@@ -120,20 +121,42 @@ func TestRenewDeliveryLoopRenewsAndStops(t *testing.T) {
 
 func TestRenewDeliveryLoopPropagatesError(t *testing.T) {
 	msg := &supervisorMsg{inProgressErr: errors.New("boom")}
+	committing := new(atomic.Bool)
 	c := &Consumer{
 		config: Config{
 			AckRenewInterval: time.Millisecond,
 		},
 	}
 
-	err := c.renewDeliveryLoop(context.Background(), msg)
+	err := c.renewDeliveryLoop(context.Background(), msg, committing)
 	if err == nil || !strings.Contains(err.Error(), "renew delivery") {
 		t.Fatalf("error = %v, want renew delivery error", err)
 	}
 }
 
+func TestRenewDeliveryLoopStopsWhenCommitting(t *testing.T) {
+	msg := &supervisorMsg{inProgressErr: errors.New("boom")}
+	committing := new(atomic.Bool)
+	committing.Store(true)
+
+	c := &Consumer{
+		config: Config{
+			AckRenewInterval: time.Millisecond,
+		},
+	}
+
+	if err := c.renewDeliveryLoop(
+		context.Background(),
+		msg,
+		committing,
+	); err != nil {
+		t.Fatalf("renewDeliveryLoop() error = %v, want nil", err)
+	}
+}
+
 func TestRenewLeaseLoopRenewsAndStops(t *testing.T) {
-	client := &renewalClient{}
+	client := &supervisorClient{}
+	committing := new(atomic.Bool)
 	c := &Consumer{
 		coordinator: client,
 		config: Config{
@@ -149,10 +172,11 @@ func TestRenewLeaseLoopRenewsAndStops(t *testing.T) {
 			ctx,
 			"job-1",
 			testSupervisorLease(),
+			committing,
 		)
 	}()
 
-	waitForCounter(t, &client.calls, 2)
+	waitForCounter(t, &client.renewCalls, 2)
 	cancel()
 
 	select {
@@ -166,7 +190,8 @@ func TestRenewLeaseLoopRenewsAndStops(t *testing.T) {
 }
 
 func TestRenewLeaseLoopPropagatesError(t *testing.T) {
-	client := &renewalClient{err: errors.New("boom")}
+	client := &supervisorClient{renewErr: errors.New("boom")}
+	committing := new(atomic.Bool)
 	c := &Consumer{
 		coordinator: client,
 		config: Config{
@@ -179,16 +204,40 @@ func TestRenewLeaseLoopPropagatesError(t *testing.T) {
 		context.Background(),
 		"job-1",
 		testSupervisorLease(),
+		committing,
 	)
 	if err == nil || !strings.Contains(err.Error(), "renew lease") {
 		t.Fatalf("error = %v, want renew lease error", err)
 	}
 }
 
+func TestRenewLeaseLoopStopsWhenCommitting(t *testing.T) {
+	client := &supervisorClient{renewErr: errors.New("boom")}
+	committing := new(atomic.Bool)
+	committing.Store(true)
+
+	c := &Consumer{
+		coordinator: client,
+		config: Config{
+			LeaseRenewInterval: time.Millisecond,
+			RPCTimeout:         50 * time.Millisecond,
+		},
+	}
+
+	if err := c.renewLeaseLoop(
+		context.Background(),
+		"job-1",
+		testSupervisorLease(),
+		committing,
+	); err != nil {
+		t.Fatalf("renewLeaseLoop() error = %v, want nil", err)
+	}
+}
+
 func TestRenewLeaseLoopRejectsIdentityChange(t *testing.T) {
 	ref := testSupervisorRef()
-	client := &renewalClient{
-		response: &pb.RenewLeaseResponse{
+	client := &supervisorClient{
+		renewResponse: &pb.RenewLeaseResponse{
 			Lease: &pb.JobLease{
 				Ref: &pb.LeaseRef{
 					WorkerId: ref.GetWorkerId(),
@@ -203,6 +252,7 @@ func TestRenewLeaseLoopRejectsIdentityChange(t *testing.T) {
 			},
 		},
 	}
+	committing := new(atomic.Bool)
 	c := &Consumer{
 		coordinator: client,
 		config: Config{
@@ -215,6 +265,7 @@ func TestRenewLeaseLoopRejectsIdentityChange(t *testing.T) {
 		context.Background(),
 		"job-1",
 		testSupervisorLease(),
+		committing,
 	)
 	if err == nil || !strings.Contains(err.Error(), "token") {
 		t.Fatalf("error = %v, want token change error", err)
@@ -223,8 +274,8 @@ func TestRenewLeaseLoopRejectsIdentityChange(t *testing.T) {
 
 func TestRenewLeaseLoopRejectsInvalidBudget(t *testing.T) {
 	ref := testSupervisorRef()
-	client := &renewalClient{
-		response: &pb.RenewLeaseResponse{
+	client := &supervisorClient{
+		renewResponse: &pb.RenewLeaseResponse{
 			Lease: &pb.JobLease{
 				Ref: &pb.LeaseRef{
 					WorkerId: ref.GetWorkerId(),
@@ -239,6 +290,7 @@ func TestRenewLeaseLoopRejectsInvalidBudget(t *testing.T) {
 			},
 		},
 	}
+	committing := new(atomic.Bool)
 	c := &Consumer{
 		coordinator: client,
 		config: Config{
@@ -251,6 +303,7 @@ func TestRenewLeaseLoopRejectsInvalidBudget(t *testing.T) {
 		context.Background(),
 		"job-1",
 		testSupervisorLease(),
+		committing,
 	)
 	if err == nil || !strings.Contains(err.Error(), "remaining budget") {
 		t.Fatalf("error = %v, want remaining budget error", err)

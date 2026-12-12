@@ -18,6 +18,7 @@ type supervisorMsg struct {
 	jetstream.Msg
 	inProgress    atomic.Int32
 	inProgressErr error
+	acks          atomic.Int32
 }
 
 func (m *supervisorMsg) InProgress() error {
@@ -25,24 +26,81 @@ func (m *supervisorMsg) InProgress() error {
 	return m.inProgressErr
 }
 
-type renewalClient struct {
-	pb.WorkerServiceClient
-	calls    atomic.Int32
-	err      error
-	response *pb.RenewLeaseResponse
+func (m *supervisorMsg) DoubleAck(context.Context) error {
+	m.acks.Add(1)
+	return nil
 }
 
-func (f *renewalClient) RenewLease(
+func (m *supervisorMsg) Metadata() (*jetstream.MsgMetadata, error) {
+	return &jetstream.MsgMetadata{}, nil
+}
+
+type supervisorClient struct {
+	pb.WorkerServiceClient
+
+	startCalls    atomic.Int32
+	completeCalls atomic.Int32
+	failCalls     atomic.Int32
+	renewCalls    atomic.Int32
+
+	startErr      error
+	completeErr   error
+	failErr       error
+	renewErr      error
+	renewResponse *pb.RenewLeaseResponse
+	completeDelay time.Duration
+}
+
+func (f *supervisorClient) StartJob(
+	_ context.Context,
+	in *pb.StartJobRequest,
+	_ ...grpc.CallOption,
+) (*pb.StartJobResponse, error) {
+	f.startCalls.Add(1)
+	if f.startErr != nil {
+		return nil, f.startErr
+	}
+	return &pb.StartJobResponse{JobId: in.GetJobId()}, nil
+}
+
+func (f *supervisorClient) CompleteJob(
+	_ context.Context,
+	in *pb.CompleteJobRequest,
+	_ ...grpc.CallOption,
+) (*pb.CompleteJobResponse, error) {
+	f.completeCalls.Add(1)
+	if f.completeDelay > 0 {
+		time.Sleep(f.completeDelay)
+	}
+	if f.completeErr != nil {
+		return nil, f.completeErr
+	}
+	return &pb.CompleteJobResponse{JobId: in.GetJobId()}, nil
+}
+
+func (f *supervisorClient) FailJob(
+	_ context.Context,
+	in *pb.FailJobRequest,
+	_ ...grpc.CallOption,
+) (*pb.FailJobResponse, error) {
+	f.failCalls.Add(1)
+	if f.failErr != nil {
+		return nil, f.failErr
+	}
+	return &pb.FailJobResponse{JobId: in.GetJobId()}, nil
+}
+
+func (f *supervisorClient) RenewLease(
 	_ context.Context,
 	in *pb.RenewLeaseRequest,
 	_ ...grpc.CallOption,
 ) (*pb.RenewLeaseResponse, error) {
-	f.calls.Add(1)
-	if f.err != nil {
-		return nil, f.err
+	f.renewCalls.Add(1)
+	if f.renewErr != nil {
+		return nil, f.renewErr
 	}
-	if f.response != nil {
-		return f.response, nil
+	if f.renewResponse != nil {
+		return f.renewResponse, nil
 	}
 
 	ref := in.GetLease()
@@ -60,10 +118,26 @@ func (f *renewalClient) RenewLease(
 	}, nil
 }
 
+type fakeJobExecutor struct {
+	run func(context.Context) (string, error)
+}
+
+func (f *fakeJobExecutor) Execute(
+	ctx context.Context,
+	_ executor.Task,
+	_ executor.ProgressFunc,
+) (string, error) {
+	return f.run(ctx)
+}
+
 func newSupervisorTestConsumer(client pb.WorkerServiceClient) *Consumer {
 	return &Consumer{
 		coordinator: client,
-		executor:    executor.New(),
+		executor: &fakeJobExecutor{
+			run: func(context.Context) (string, error) {
+				return "done", nil
+			},
+		},
 		config: Config{
 			WorkerID:           "desktop-01",
 			RPCTimeout:         100 * time.Millisecond,
@@ -93,133 +167,197 @@ func testSupervisorLease() *pb.JobLease {
 }
 
 func TestSuperviseRenewsLeaseAndDelivery(t *testing.T) {
-	client := &renewalClient{}
+	client := &supervisorClient{}
 	msg := &supervisorMsg{}
 	c := newSupervisorTestConsumer(client)
-
-	result, err := c.superviseExecution(
-		context.Background(),
-		msg,
-		"job-1",
-		testSupervisorLease(),
-		func(context.Context) (string, error) {
+	c.executor = &fakeJobExecutor{
+		run: func(context.Context) (string, error) {
 			time.Sleep(40 * time.Millisecond)
 			return "done", nil
 		},
+	}
+
+	err := c.supervise(
+		context.Background(),
+		msg,
+		validGrantedResponse("job-1"),
 	)
 	if err != nil {
-		t.Fatalf("superviseExecution() error = %v", err)
+		t.Fatalf("supervise() error = %v", err)
 	}
-	if result != "done" {
-		t.Fatalf("result = %q, want done", result)
+	if client.completeCalls.Load() != 1 {
+		t.Fatalf("CompleteJob calls = %d, want 1", client.completeCalls.Load())
 	}
-	if client.calls.Load() < 2 {
-		t.Fatalf("RenewLease calls = %d, want >= 2", client.calls.Load())
+	if msg.acks.Load() != 1 {
+		t.Fatalf("DoubleAck calls = %d, want 1", msg.acks.Load())
+	}
+	if client.renewCalls.Load() < 2 {
+		t.Fatalf("RenewLease calls = %d, want >= 2", client.renewCalls.Load())
 	}
 	if msg.inProgress.Load() < 2 {
 		t.Fatalf("InProgress calls = %d, want >= 2", msg.inProgress.Load())
 	}
 }
 
-func TestSuperviseInterruptsOnLeaseRenewalFailure(t *testing.T) {
-	client := &renewalClient{err: errors.New("lease renewal failed")}
+// TestSuperviseRenewsDuringFinalization valida que el lease se siga renovando
+// mientras CompleteJob está en vuelo.
+func TestSuperviseRenewsDuringFinalization(t *testing.T) {
+	client := &supervisorClient{
+		completeDelay: 40 * time.Millisecond,
+	}
 	msg := &supervisorMsg{}
 	c := newSupervisorTestConsumer(client)
 
-	_, err := c.superviseExecution(
+	err := c.supervise(
 		context.Background(),
 		msg,
-		"job-1",
-		testSupervisorLease(),
-		func(ctx context.Context) (string, error) {
+		validGrantedResponse("job-1"),
+	)
+	if err != nil {
+		t.Fatalf("supervise() error = %v", err)
+	}
+	if client.renewCalls.Load() < 2 {
+		t.Fatalf(
+			"RenewLease calls = %d, want >= 2 durante la finalización",
+			client.renewCalls.Load(),
+		)
+	}
+	if msg.acks.Load() != 1 {
+		t.Fatalf("DoubleAck calls = %d, want 1", msg.acks.Load())
+	}
+}
+
+func TestSuperviseInterruptsOnLeaseRenewalFailure(t *testing.T) {
+	client := &supervisorClient{renewErr: errors.New("lease renewal failed")}
+	msg := &supervisorMsg{}
+	c := newSupervisorTestConsumer(client)
+	c.executor = &fakeJobExecutor{
+		run: func(ctx context.Context) (string, error) {
 			<-ctx.Done()
 			return "", ctx.Err()
 		},
+	}
+
+	err := c.supervise(
+		context.Background(),
+		msg,
+		validGrantedResponse("job-1"),
 	)
 	if !errors.Is(err, errExecutionInterrupted) {
 		t.Fatalf("error = %v, want errExecutionInterrupted", err)
+	}
+	if client.completeCalls.Load() != 0 || client.failCalls.Load() != 0 {
+		t.Fatal("no debe finalizar tras un fallo de renovación")
+	}
+	if msg.acks.Load() != 0 {
+		t.Fatal("no debe confirmar la entrega")
 	}
 }
 
 func TestSuperviseInterruptsOnDeliveryRenewalFailure(t *testing.T) {
-	client := &renewalClient{}
+	client := &supervisorClient{}
 	msg := &supervisorMsg{inProgressErr: errors.New("in progress failed")}
 	c := newSupervisorTestConsumer(client)
-
-	_, err := c.superviseExecution(
-		context.Background(),
-		msg,
-		"job-1",
-		testSupervisorLease(),
-		func(ctx context.Context) (string, error) {
+	c.executor = &fakeJobExecutor{
+		run: func(ctx context.Context) (string, error) {
 			<-ctx.Done()
 			return "", ctx.Err()
 		},
+	}
+
+	err := c.supervise(
+		context.Background(),
+		msg,
+		validGrantedResponse("job-1"),
 	)
 	if !errors.Is(err, errExecutionInterrupted) {
 		t.Fatalf("error = %v, want errExecutionInterrupted", err)
+	}
+	if client.completeCalls.Load() != 0 || client.failCalls.Load() != 0 {
+		t.Fatal("no debe finalizar tras un fallo de renovación")
+	}
+	if msg.acks.Load() != 0 {
+		t.Fatal("no debe confirmar la entrega")
 	}
 }
 
 func TestSuperviseInterruptsOnMaxExecutionTime(t *testing.T) {
-	client := &renewalClient{}
+	client := &supervisorClient{}
 	msg := &supervisorMsg{}
 	c := newSupervisorTestConsumer(client)
 	c.config.MaxExecutionTime = 30 * time.Millisecond
-
-	_, err := c.superviseExecution(
-		context.Background(),
-		msg,
-		"job-1",
-		testSupervisorLease(),
-		func(ctx context.Context) (string, error) {
+	c.executor = &fakeJobExecutor{
+		run: func(ctx context.Context) (string, error) {
 			<-ctx.Done()
 			return "", ctx.Err()
 		},
+	}
+
+	err := c.supervise(
+		context.Background(),
+		msg,
+		validGrantedResponse("job-1"),
 	)
 	if !errors.Is(err, errExecutionInterrupted) {
 		t.Fatalf("error = %v, want errExecutionInterrupted", err)
 	}
+	if client.completeCalls.Load() != 0 || client.failCalls.Load() != 0 {
+		t.Fatal("no debe finalizar tras agotar MaxExecutionTime")
+	}
+	if msg.acks.Load() != 0 {
+		t.Fatal("no debe confirmar la entrega")
+	}
 }
 
-func TestSuperviseReturnsExecutorError(t *testing.T) {
-	client := &renewalClient{}
+func TestSuperviseHandlesExecutorError(t *testing.T) {
+	client := &supervisorClient{}
 	msg := &supervisorMsg{}
 	c := newSupervisorTestConsumer(client)
+	c.executor = &fakeJobExecutor{
+		run: func(context.Context) (string, error) {
+			return "", errors.New("unsupported task")
+		},
+	}
 
-	wantErr := errors.New("unsupported task")
-	_, err := c.superviseExecution(
+	err := c.supervise(
 		context.Background(),
 		msg,
-		"job-1",
-		testSupervisorLease(),
-		func(context.Context) (string, error) {
-			return "", wantErr
-		},
+		validGrantedResponse("job-1"),
 	)
-	if !errors.Is(err, wantErr) {
-		t.Fatalf("error = %v, want %v", err, wantErr)
+	if err != nil {
+		t.Fatalf("supervise() error = %v, want nil", err)
+	}
+	if client.failCalls.Load() != 1 {
+		t.Fatalf("FailJob calls = %d, want 1", client.failCalls.Load())
+	}
+	if client.completeCalls.Load() != 0 {
+		t.Fatalf("CompleteJob calls = %d, want 0", client.completeCalls.Load())
+	}
+	if msg.acks.Load() != 1 {
+		t.Fatalf("DoubleAck calls = %d, want 1", msg.acks.Load())
 	}
 }
 
 func TestSuperviseReturnsSessionCancellation(t *testing.T) {
-	client := &renewalClient{}
+	client := &supervisorClient{}
 	msg := &supervisorMsg{}
 	c := newSupervisorTestConsumer(client)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, err := c.superviseExecution(
+	err := c.supervise(
 		ctx,
 		msg,
-		"job-1",
-		testSupervisorLease(),
-		func(ctx context.Context) (string, error) {
-			return "", ctx.Err()
-		},
+		validGrantedResponse("job-1"),
 	)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("error = %v, want %v", err, context.Canceled)
+	}
+	if client.completeCalls.Load() != 0 || client.failCalls.Load() != 0 {
+		t.Fatal("no debe finalizar con la sesión cancelada")
+	}
+	if msg.acks.Load() != 0 {
+		t.Fatal("no debe confirmar la entrega")
 	}
 }

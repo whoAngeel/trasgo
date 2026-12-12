@@ -116,6 +116,16 @@ func (c Config) withDefaults() Config {
 	return c
 }
 
+// jobExecutor es la parte del executor que el supervisor necesita. Permite
+// inyectar un doble en las pruebas sin arrastrar todo el paquete.
+type jobExecutor interface {
+	Execute(
+		ctx context.Context,
+		task executor.Task,
+		progress executor.ProgressFunc,
+	) (string, error)
+}
+
 // Consumer procesa entregas del broker y coordina con el server gRPC.
 //
 // La conexión NATS, el cliente gRPC y el jetstream.Consumer se crean una sola
@@ -124,7 +134,7 @@ func (c Config) withDefaults() Config {
 type Consumer struct {
 	broker      jetstream.Consumer
 	coordinator pb.WorkerServiceClient
-	executor    *executor.Executor
+	executor    jobExecutor
 	config      Config
 	busy        *atomic.Bool
 

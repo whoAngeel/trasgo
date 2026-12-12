@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go/jetstream"
@@ -15,7 +14,6 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/whoAngeel/worker/gen/worker/v1"
-	"github.com/whoAngeel/worker/internal/executor"
 	"github.com/whoAngeel/worker/internal/messaging"
 )
 
@@ -96,7 +94,7 @@ func (c *Consumer) handleDelivery(
 			delivered,
 		)
 
-		return c.executeGranted(ctx, msg, acquired)
+		return c.supervise(ctx, msg, acquired)
 
 	case pb.AcquireJobDecision_ACQUIRE_JOB_DECISION_RETRY_LATER:
 		return c.retryLater(msg)
@@ -187,181 +185,6 @@ func validateGranted(
 	}
 
 	return nil
-}
-
-// executeGranted coordina el ciclo autorizado de una entrega:
-//
-//  1. marcar el worker como ocupado,
-//  2. confirmar StartJob,
-//  3. construir el Task desde el assignment del coordinador,
-//  4. ejecutar bajo supervisión (renovando lease y AckWait),
-//  5. registrar CompleteJob o FailJob,
-//  6. confirmar la entrega con DoubleAck.
-func (c *Consumer) executeGranted(
-	ctx context.Context,
-	msg jetstream.Msg,
-	acquired *pb.AcquireJobResponse,
-) error {
-	c.busy.Store(true)
-	defer c.busy.Store(false)
-
-	assignment := acquired.GetAssignment()
-	jobID := assignment.GetJobId()
-	ref := leaseRef(acquired.GetLease())
-
-	// La transición a RUNNING debe ser aceptada por el coordinador antes de
-	// ejecutar. StartJob es unary precisamente para tener esa confirmación.
-	rpcCtx, cancel := context.WithTimeout(ctx, c.config.RPCTimeout)
-	_, err := c.coordinator.StartJob(rpcCtx, &pb.StartJobRequest{
-		JobId: jobID,
-		Lease: ref,
-	})
-	cancel()
-	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-
-		log.Printf("consumer: start job %s: %v", jobID, err)
-		return c.retryLater(msg)
-	}
-
-	// Solo registramos el hecho después de que StartJob fue aceptado.
-	log.Printf(
-		"consumer: job started worker=%s job_id=%s attempt=%d",
-		c.config.WorkerID,
-		jobID,
-		ref.GetAttempt(),
-	)
-
-	// Se ejecutan los datos autorizados por el coordinador, no los del
-	// mensaje del broker.
-	task := executor.Task{
-		ID:    assignment.GetJobId(),
-		Type:  assignment.GetJobType(),
-		Input: assignment.GetInput(),
-	}
-
-	log.Printf(
-		"consumer: executing worker=%s job_id=%s type=%s",
-		c.config.WorkerID,
-		jobID,
-		task.Type,
-	)
-
-	execStarted := time.Now()
-	result, execErr := c.superviseExecution(
-		ctx,
-		msg,
-		jobID,
-		acquired.GetLease(),
-		func(runCtx context.Context) (string, error) {
-			return c.executor.Execute(
-				runCtx,
-				task,
-				func(uint32) error {
-					// El progreso se enviará por el stream Connect en una
-					// etapa posterior.
-					return runCtx.Err()
-				},
-			)
-		},
-	)
-	execDuration := time.Since(execStarted).Round(time.Millisecond)
-
-	// Interrupción de la sesión: no es un fallo definitivo del job.
-	if ctx.Err() != nil {
-		log.Printf(
-			"consumer: execution interrupted worker=%s job_id=%s duration=%s err=%v",
-			c.config.WorkerID,
-			jobID,
-			execDuration,
-			ctx.Err(),
-		)
-		return ctx.Err()
-	}
-
-	// Renovación fallida o MaxExecutionTime agotado: sin FailJob y sin ACK.
-	if errors.Is(execErr, errExecutionInterrupted) {
-		log.Printf(
-			"consumer: execution interrupted worker=%s job_id=%s duration=%s err=%v",
-			c.config.WorkerID,
-			jobID,
-			execDuration,
-			execErr,
-		)
-		return nil
-	}
-
-	if execErr != nil {
-		log.Printf(
-			"consumer: execution failed worker=%s job_id=%s duration=%s err=%v",
-			c.config.WorkerID,
-			jobID,
-			execDuration,
-			execErr,
-		)
-		return c.finishFailure(ctx, msg, jobID, ref, execErr)
-	}
-
-	log.Printf(
-		"consumer: execution completed worker=%s job_id=%s duration=%s",
-		c.config.WorkerID,
-		jobID,
-		execDuration,
-	)
-
-	return c.finishSuccess(ctx, msg, jobID, ref, result)
-}
-
-// finishSuccess registra el resultado y solo después confirma la entrega.
-func (c *Consumer) finishSuccess(
-	ctx context.Context,
-	msg jetstream.Msg,
-	jobID string,
-	ref *pb.LeaseRef,
-	result string,
-) error {
-	if err := c.completeJob(ctx, jobID, ref, result); err != nil {
-		if errors.Is(err, errNoAcknowledge) {
-			// Pérdida de autorización: el Reaper debe poder recuperar el job.
-			return nil
-		}
-		return err
-	}
-
-	log.Printf(
-		"consumer: job completed worker=%s job_id=%s",
-		c.config.WorkerID,
-		jobID,
-	)
-
-	return c.acknowledge(ctx, msg)
-}
-
-// finishFailure registra el fallo definitivo y solo después confirma la
-// entrega. Una pérdida de autorización no se convierte en fallo definitivo.
-func (c *Consumer) finishFailure(
-	ctx context.Context,
-	msg jetstream.Msg,
-	jobID string,
-	ref *pb.LeaseRef,
-	cause error,
-) error {
-	if err := c.failJob(ctx, jobID, ref, cause); err != nil {
-		if errors.Is(err, errNoAcknowledge) {
-			return nil
-		}
-		return err
-	}
-
-	log.Printf(
-		"consumer: job failed worker=%s job_id=%s",
-		c.config.WorkerID,
-		jobID,
-	)
-
-	return c.acknowledge(ctx, msg)
 }
 
 func (c *Consumer) completeJob(
