@@ -49,6 +49,24 @@ type supervisorClient struct {
 	renewErr      error
 	renewResponse *pb.RenewLeaseResponse
 	completeDelay time.Duration
+	renewDelay    time.Duration
+
+	active    atomic.Int32
+	maxActive atomic.Int32
+}
+
+func (f *supervisorClient) enter() {
+	n := f.active.Add(1)
+	for {
+		m := f.maxActive.Load()
+		if n <= m || f.maxActive.CompareAndSwap(m, n) {
+			return
+		}
+	}
+}
+
+func (f *supervisorClient) leave() {
+	f.active.Add(-1)
 }
 
 func (f *supervisorClient) StartJob(
@@ -68,6 +86,9 @@ func (f *supervisorClient) CompleteJob(
 	in *pb.CompleteJobRequest,
 	_ ...grpc.CallOption,
 ) (*pb.CompleteJobResponse, error) {
+	f.enter()
+	defer f.leave()
+
 	f.completeCalls.Add(1)
 	if f.completeDelay > 0 {
 		time.Sleep(f.completeDelay)
@@ -83,6 +104,9 @@ func (f *supervisorClient) FailJob(
 	in *pb.FailJobRequest,
 	_ ...grpc.CallOption,
 ) (*pb.FailJobResponse, error) {
+	f.enter()
+	defer f.leave()
+
 	f.failCalls.Add(1)
 	if f.failErr != nil {
 		return nil, f.failErr
@@ -95,7 +119,13 @@ func (f *supervisorClient) RenewLease(
 	in *pb.RenewLeaseRequest,
 	_ ...grpc.CallOption,
 ) (*pb.RenewLeaseResponse, error) {
+	f.enter()
+	defer f.leave()
+
 	f.renewCalls.Add(1)
+	if f.renewDelay > 0 {
+		time.Sleep(f.renewDelay)
+	}
 	if f.renewErr != nil {
 		return nil, f.renewErr
 	}
@@ -199,14 +229,21 @@ func TestSuperviseRenewsLeaseAndDelivery(t *testing.T) {
 	}
 }
 
-// TestSuperviseRenewsDuringFinalization valida que el lease se siga renovando
-// mientras CompleteJob está en vuelo.
-func TestSuperviseRenewsDuringFinalization(t *testing.T) {
+// TestSuperviseSerializesRenewalAndFinalization valida que RenewLease y
+// CompleteJob nunca se solapan.
+func TestSuperviseSerializesRenewalAndFinalization(t *testing.T) {
 	client := &supervisorClient{
-		completeDelay: 40 * time.Millisecond,
+		completeDelay: 20 * time.Millisecond,
+		renewDelay:    2 * time.Millisecond,
 	}
 	msg := &supervisorMsg{}
 	c := newSupervisorTestConsumer(client)
+	c.executor = &fakeJobExecutor{
+		run: func(context.Context) (string, error) {
+			time.Sleep(30 * time.Millisecond)
+			return "done", nil
+		},
+	}
 
 	err := c.supervise(
 		context.Background(),
@@ -216,11 +253,11 @@ func TestSuperviseRenewsDuringFinalization(t *testing.T) {
 	if err != nil {
 		t.Fatalf("supervise() error = %v", err)
 	}
-	if client.renewCalls.Load() < 2 {
-		t.Fatalf(
-			"RenewLease calls = %d, want >= 2 durante la finalización",
-			client.renewCalls.Load(),
-		)
+	if got := client.maxActive.Load(); got > 1 {
+		t.Fatalf("max operaciones concurrentes = %d, want 1", got)
+	}
+	if client.completeCalls.Load() != 1 {
+		t.Fatalf("CompleteJob calls = %d, want 1", client.completeCalls.Load())
 	}
 	if msg.acks.Load() != 1 {
 		t.Fatalf("DoubleAck calls = %d, want 1", msg.acks.Load())

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -20,6 +19,23 @@ import (
 // una causa no definitiva: sesión cancelada, renovación fallida o límite de
 // tiempo. No debe convertirse en FailJob ni en ACK.
 var errExecutionInterrupted = errors.New("execution interrupted")
+
+// executionState serializa las operaciones de control de una ejecución.
+//
+// RenewLease y CompleteJob/FailJob compiten por el mismo mutex. Así evitamos
+// que una renovación enviada justo cuando la finalización invalida el lease
+// haga que errgroup cancele el contexto antes de recibir la confirmación.
+type executionState struct {
+	mu        sync.Mutex
+	committed bool
+}
+
+func (s *executionState) isCommitted() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.committed
+}
 
 // supervise ejecuta y finaliza una entrega manteniendo activas las
 // renovaciones de lease y AckWait durante todo el ciclo, incluido el registro
@@ -36,9 +52,9 @@ func (c *Consumer) supervise(
 	defer stopRenewals()
 
 	var (
-		committing atomic.Bool
-		renewals   sync.WaitGroup
-		commitErr  error
+		state     executionState
+		renewals  sync.WaitGroup
+		commitErr error
 	)
 
 	g, runCtx := errgroup.WithContext(taskCtx)
@@ -48,7 +64,7 @@ func (c *Consumer) supervise(
 	renewals.Add(2)
 	g.Go(func() error {
 		defer renewals.Done()
-		return c.renewDeliveryLoop(renewalCtx, msg, &committing)
+		return c.renewDeliveryLoop(renewalCtx, msg)
 	})
 	g.Go(func() error {
 		defer renewals.Done()
@@ -56,7 +72,7 @@ func (c *Consumer) supervise(
 			renewalCtx,
 			jobID,
 			acquired.GetLease(),
-			&committing,
+			&state,
 		)
 	})
 
@@ -66,7 +82,7 @@ func (c *Consumer) supervise(
 			runCtx,
 			msg,
 			acquired,
-			&committing,
+			&state,
 			func() {
 				stopRenewals()
 				renewals.Wait()
@@ -94,13 +110,13 @@ func (c *Consumer) supervise(
 }
 
 // executeAndCommit corre StartJob, el executor y la finalización. Las
-// renovaciones siguen vivas durante CompleteJob/FailJob; se detienen justo
-// antes del DoubleAck.
+// renovaciones de lease se serializan con CompleteJob/FailJob; se detienen
+// justo antes del DoubleAck.
 func (c *Consumer) executeAndCommit(
 	ctx context.Context,
 	msg jetstream.Msg,
 	acquired *pb.AcquireJobResponse,
-	committing *atomic.Bool,
+	state *executionState,
 	stopRenewals func(),
 ) error {
 	c.busy.Store(true)
@@ -180,10 +196,13 @@ func (c *Consumer) executeAndCommit(
 		return errExecutionInterrupted
 	}
 
-	// La finalización necesita el lease: las renovaciones siguen activas
-	// mientras se registra el resultado. committing evita que un error de
-	// renovación causado por el lease ya invalidado cancele el commit.
-	committing.Store(true)
+	// Serializamos la finalización con RenewLease. Si el contexto se canceló
+	// mientras esperábamos el mutex, no finalizamos.
+	state.mu.Lock()
+	if ctx.Err() != nil {
+		state.mu.Unlock()
+		return ctx.Err()
+	}
 
 	var finalizeErr error
 	if execErr != nil {
@@ -204,6 +223,11 @@ func (c *Consumer) executeAndCommit(
 		)
 		finalizeErr = c.completeJob(ctx, jobID, ref, result)
 	}
+
+	if finalizeErr == nil {
+		state.committed = true
+	}
+	state.mu.Unlock()
 
 	// Resultado registrado (o rechazado): detener renovaciones antes del ACK.
 	stopRenewals()

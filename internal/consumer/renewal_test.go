@@ -93,7 +93,6 @@ func TestNextLeaseRenewal(t *testing.T) {
 
 func TestRenewDeliveryLoopRenewsAndStops(t *testing.T) {
 	msg := &supervisorMsg{}
-	committing := new(atomic.Bool)
 	c := &Consumer{
 		config: Config{
 			AckRenewInterval: 5 * time.Millisecond,
@@ -103,7 +102,7 @@ func TestRenewDeliveryLoopRenewsAndStops(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- c.renewDeliveryLoop(ctx, msg, committing)
+		done <- c.renewDeliveryLoop(ctx, msg)
 	}()
 
 	waitForCounter(t, &msg.inProgress, 2)
@@ -121,42 +120,21 @@ func TestRenewDeliveryLoopRenewsAndStops(t *testing.T) {
 
 func TestRenewDeliveryLoopPropagatesError(t *testing.T) {
 	msg := &supervisorMsg{inProgressErr: errors.New("boom")}
-	committing := new(atomic.Bool)
 	c := &Consumer{
 		config: Config{
 			AckRenewInterval: time.Millisecond,
 		},
 	}
 
-	err := c.renewDeliveryLoop(context.Background(), msg, committing)
+	err := c.renewDeliveryLoop(context.Background(), msg)
 	if err == nil || !strings.Contains(err.Error(), "renew delivery") {
 		t.Fatalf("error = %v, want renew delivery error", err)
 	}
 }
 
-func TestRenewDeliveryLoopStopsWhenCommitting(t *testing.T) {
-	msg := &supervisorMsg{inProgressErr: errors.New("boom")}
-	committing := new(atomic.Bool)
-	committing.Store(true)
-
-	c := &Consumer{
-		config: Config{
-			AckRenewInterval: time.Millisecond,
-		},
-	}
-
-	if err := c.renewDeliveryLoop(
-		context.Background(),
-		msg,
-		committing,
-	); err != nil {
-		t.Fatalf("renewDeliveryLoop() error = %v, want nil", err)
-	}
-}
-
 func TestRenewLeaseLoopRenewsAndStops(t *testing.T) {
 	client := &supervisorClient{}
-	committing := new(atomic.Bool)
+	state := &executionState{}
 	c := &Consumer{
 		coordinator: client,
 		config: Config{
@@ -172,7 +150,7 @@ func TestRenewLeaseLoopRenewsAndStops(t *testing.T) {
 			ctx,
 			"job-1",
 			testSupervisorLease(),
-			committing,
+			state,
 		)
 	}()
 
@@ -191,7 +169,7 @@ func TestRenewLeaseLoopRenewsAndStops(t *testing.T) {
 
 func TestRenewLeaseLoopPropagatesError(t *testing.T) {
 	client := &supervisorClient{renewErr: errors.New("boom")}
-	committing := new(atomic.Bool)
+	state := &executionState{}
 	c := &Consumer{
 		coordinator: client,
 		config: Config{
@@ -204,18 +182,16 @@ func TestRenewLeaseLoopPropagatesError(t *testing.T) {
 		context.Background(),
 		"job-1",
 		testSupervisorLease(),
-		committing,
+		state,
 	)
 	if err == nil || !strings.Contains(err.Error(), "renew lease") {
 		t.Fatalf("error = %v, want renew lease error", err)
 	}
 }
 
-func TestRenewLeaseLoopStopsWhenCommitting(t *testing.T) {
+func TestRenewLeaseLoopStopsWhenCommitted(t *testing.T) {
 	client := &supervisorClient{renewErr: errors.New("boom")}
-	committing := new(atomic.Bool)
-	committing.Store(true)
-
+	state := &executionState{committed: true}
 	c := &Consumer{
 		coordinator: client,
 		config: Config{
@@ -228,9 +204,60 @@ func TestRenewLeaseLoopStopsWhenCommitting(t *testing.T) {
 		context.Background(),
 		"job-1",
 		testSupervisorLease(),
-		committing,
+		state,
 	); err != nil {
 		t.Fatalf("renewLeaseLoop() error = %v, want nil", err)
+	}
+	if client.renewCalls.Load() != 0 {
+		t.Fatalf(
+			"RenewLease calls = %d, want 0 con committed=true",
+			client.renewCalls.Load(),
+		)
+	}
+}
+
+// TestRenewLeaseLoopWaitsForLock valida que la renovación se serializa con la
+// finalización: si el mutex está tomado, no se hace ningún RPC.
+func TestRenewLeaseLoopWaitsForLock(t *testing.T) {
+	client := &supervisorClient{}
+	state := &executionState{}
+	state.mu.Lock() // simulamos una finalización en curso
+
+	c := &Consumer{
+		coordinator: client,
+		config: Config{
+			LeaseRenewInterval: time.Millisecond,
+			RPCTimeout:         50 * time.Millisecond,
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- c.renewLeaseLoop(
+			ctx,
+			"job-1",
+			testSupervisorLease(),
+			state,
+		)
+	}()
+
+	time.Sleep(20 * time.Millisecond)
+	if client.renewCalls.Load() != 0 {
+		t.Fatal("no debe renovar mientras el mutex está tomado")
+	}
+
+	state.mu.Unlock()
+	waitForCounter(t, &client.renewCalls, 1)
+	cancel()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("renewLeaseLoop() error = %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("renewLeaseLoop no terminó tras cancelar")
 	}
 }
 
@@ -252,7 +279,7 @@ func TestRenewLeaseLoopRejectsIdentityChange(t *testing.T) {
 			},
 		},
 	}
-	committing := new(atomic.Bool)
+	state := &executionState{}
 	c := &Consumer{
 		coordinator: client,
 		config: Config{
@@ -265,7 +292,7 @@ func TestRenewLeaseLoopRejectsIdentityChange(t *testing.T) {
 		context.Background(),
 		"job-1",
 		testSupervisorLease(),
-		committing,
+		state,
 	)
 	if err == nil || !strings.Contains(err.Error(), "token") {
 		t.Fatalf("error = %v, want token change error", err)
@@ -290,7 +317,7 @@ func TestRenewLeaseLoopRejectsInvalidBudget(t *testing.T) {
 			},
 		},
 	}
-	committing := new(atomic.Bool)
+	state := &executionState{}
 	c := &Consumer{
 		coordinator: client,
 		config: Config{
@@ -303,7 +330,7 @@ func TestRenewLeaseLoopRejectsInvalidBudget(t *testing.T) {
 		context.Background(),
 		"job-1",
 		testSupervisorLease(),
-		committing,
+		state,
 	)
 	if err == nil || !strings.Contains(err.Error(), "remaining budget") {
 		t.Fatalf("error = %v, want remaining budget error", err)

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -115,24 +114,23 @@ func validateRenewedLease(
 // renewLeaseLoop extiende el lease del job en el coordinador.
 //
 // La primera renovación se planifica a partir de RemainingMs; después se usa
-// el intervalo normal, siempre que el presupuesto renovado lo permita. Si no
-// hay margen para renovar con seguridad, se abandona la ejecución.
+// el intervalo normal, siempre que el presupuesto renovado lo permita.
 //
-// committing indica que la finalización ya empezó: a partir de ese momento un
-// fallo de renovación (el lease puede haber quedado invalidado por el propio
-// Complete/Fail) no debe cancelar el commit.
+// La llamada RenewLease se serializa con CompleteJob/FailJob mediante el
+// mutex de executionState. Así evitamos que una renovación en vuelo haga que
+// errgroup cancele el contexto mientras la finalización ya está confirmada.
 func (c *Consumer) renewLeaseLoop(
 	ctx context.Context,
 	jobID string,
 	initialLease *pb.JobLease,
-	committing *atomic.Bool,
+	state *executionState,
 ) error {
 	lease := initialLease
 
 	for {
 		delay, err := c.nextLeaseRenewal(lease)
 		if err != nil {
-			if committing.Load() {
+			if state.isCommitted() {
 				return nil
 			}
 			return fmt.Errorf("schedule lease renewal: %w", err)
@@ -146,18 +144,29 @@ func (c *Consumer) renewLeaseLoop(
 		case <-timer.C:
 		}
 
+		// Serializamos con la finalización. La espera está acotada por la
+		// duración de CompleteJob/FailJob.
+		state.mu.Lock()
+		if state.committed {
+			state.mu.Unlock()
+			return nil
+		}
+		if ctx.Err() != nil {
+			state.mu.Unlock()
+			return nil
+		}
+
 		renewed, err := c.renewLease(ctx, jobID, lease.GetRef())
+		state.mu.Unlock()
+
 		if err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			if committing.Load() {
+			if ctx.Err() != nil || state.isCommitted() {
 				return nil
 			}
 			return fmt.Errorf("renew lease: %w", err)
 		}
 		if err := validateRenewedLease(lease, renewed); err != nil {
-			if committing.Load() {
+			if state.isCommitted() {
 				return nil
 			}
 			return fmt.Errorf("renew lease: %w", err)
@@ -170,12 +179,11 @@ func (c *Consumer) renewLeaseLoop(
 // renewDeliveryLoop mantiene el AckWait de JetStream con InProgress.
 //
 // InProgress no confirma que el servidor haya procesado la renovación. Ante
-// cualquier error se cancela la ejecución, salvo que la finalización ya haya
-// empezado.
+// cualquier error se cancela la ejecución. Es independiente del mutex de
+// finalización: solo se detiene cuando el supervisor cancela su contexto.
 func (c *Consumer) renewDeliveryLoop(
 	ctx context.Context,
 	msg jetstream.Msg,
-	committing *atomic.Bool,
 ) error {
 	ticker := time.NewTicker(c.config.AckRenewInterval)
 	defer ticker.Stop()
@@ -187,9 +195,6 @@ func (c *Consumer) renewDeliveryLoop(
 
 		case <-ticker.C:
 			if err := msg.InProgress(); err != nil {
-				if committing.Load() {
-					return nil
-				}
 				return fmt.Errorf("renew delivery: %w", err)
 			}
 		}
