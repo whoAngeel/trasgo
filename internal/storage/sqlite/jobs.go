@@ -21,6 +21,7 @@ const (
 	writeOpCreate writeOp = iota
 	writeOpAcquire
 	writeOpRenew
+	writeOpStart
 )
 
 // errStorageBusy indica contención de almacenamiento, no datos inválidos.

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -24,7 +25,7 @@ func newLeaseTestStore(
 	return store, db
 }
 
-func TestAcquireWithLeaseGrantsNewLease(t *testing.T) {
+func TestAcquireWithLease(t *testing.T) {
 	now := time.UnixMilli(1_000).UTC()
 	store, _ := newLeaseTestStore(t, now)
 	ctx := context.Background()
@@ -73,7 +74,7 @@ func TestAcquireWithLeaseGrantsNewLease(t *testing.T) {
 	}
 }
 
-func TestAcquireWithLeaseIdempotent(t *testing.T) {
+func TestAcquireIdempotent(t *testing.T) {
 	now := time.UnixMilli(1_000).UTC()
 	store, _ := newLeaseTestStore(t, now)
 	ctx := context.Background()
@@ -135,7 +136,7 @@ func TestAcquireWithLeaseExpiredRequest(t *testing.T) {
 	}
 }
 
-func TestAcquireWithLeaseDifferentRequest(t *testing.T) {
+func TestAcquireDifferentRequest(t *testing.T) {
 	now := time.UnixMilli(1_000).UTC()
 	store, _ := newLeaseTestStore(t, now)
 	ctx := context.Background()
@@ -255,9 +256,9 @@ func TestAcquireWithLeaseValidation(t *testing.T) {
 	}
 }
 
-// TestAcquireWithLeaseConcurrent valida que solo una adquisición gana y el
+// TestConcurrentAcquireSameJob valida que solo una adquisición gana y el
 // resto recibe ErrJobNotPending, sin corromper el job.
-func TestAcquireWithLeaseConcurrent(t *testing.T) {
+func TestConcurrentAcquireSameJob(t *testing.T) {
 	now := time.UnixMilli(1_000).UTC()
 	store, _ := newLeaseTestStore(t, now)
 	ctx := context.Background()
@@ -339,7 +340,7 @@ func mustAcquireRef(
 	}
 }
 
-func TestRenewLeaseValid(t *testing.T) {
+func TestRenewLease(t *testing.T) {
 	now := time.UnixMilli(1_000).UTC()
 	store, _ := newLeaseTestStore(t, now)
 	ctx := context.Background()
@@ -420,7 +421,7 @@ func TestRenewLeaseWrongWorker(t *testing.T) {
 	}
 }
 
-func TestRenewLeaseStaleAttempt(t *testing.T) {
+func TestRenewStaleAttempt(t *testing.T) {
 	now := time.UnixMilli(1_000).UTC()
 	store, _ := newLeaseTestStore(t, now)
 	ctx := context.Background()
@@ -439,7 +440,7 @@ func TestRenewLeaseStaleAttempt(t *testing.T) {
 	}
 }
 
-func TestRenewLeaseExpired(t *testing.T) {
+func TestRenewExpiredLease(t *testing.T) {
 	now := time.UnixMilli(1_000).UTC()
 	store, _ := newLeaseTestStore(t, now)
 	ctx := context.Background()
@@ -508,5 +509,221 @@ func TestRenewLeaseInvalidState(t *testing.T) {
 	_, err := store.RenewLease(ctx, j.ID, ref, 30*time.Second)
 	if !errors.Is(err, job.ErrInvalidTransition) {
 		t.Fatalf("error = %v, want ErrInvalidTransition", err)
+	}
+}
+
+// TestConcurrentAcquireDifferentJobs valida que un worker mantiene un único
+// job activo aunque intente adquirir varios en paralelo.
+func TestConcurrentAcquireDifferentJobs(t *testing.T) {
+	now := time.UnixMilli(1_000).UTC()
+	store, _ := newLeaseTestStore(t, now)
+	ctx := context.Background()
+
+	const jobs = 10
+
+	ids := make([]string, jobs)
+	for i := range ids {
+		j := newPendingJob(t, int64(i+1))
+		if err := store.Create(ctx, j); err != nil {
+			t.Fatalf("Create() error = %v", err)
+		}
+		ids[i] = j.ID
+	}
+
+	var (
+		mu         sync.Mutex
+		success    int
+		workerBusy int
+		unexpected error
+	)
+
+	var wg sync.WaitGroup
+	for i := range ids {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+
+			_, err := store.AcquireWithLease(
+				ctx,
+				ids[i],
+				"desktop-01",
+				fmt.Sprintf("req-%d", i),
+				30*time.Second,
+			)
+
+			mu.Lock()
+			defer mu.Unlock()
+
+			switch {
+			case err == nil:
+				success++
+			case errors.Is(err, job.ErrWorkerBusy):
+				workerBusy++
+			default:
+				unexpected = err
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	if unexpected != nil {
+		t.Fatalf("error inesperado = %v", unexpected)
+	}
+	if success != 1 {
+		t.Fatalf("success = %d, want 1", success)
+	}
+	if workerBusy != jobs-1 {
+		t.Fatalf("workerBusy = %d, want %d", workerBusy, jobs-1)
+	}
+}
+
+func TestStartWithLease(t *testing.T) {
+	now := time.UnixMilli(1_000).UTC()
+	store, _ := newLeaseTestStore(t, now)
+	ctx := context.Background()
+
+	j := newPendingJob(t, 1_000)
+	if err := store.Create(ctx, j); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	ref := mustAcquireRef(t, store, ctx, j.ID, 30*time.Second)
+
+	later := now.Add(2 * time.Second)
+	store.now = func() time.Time { return later }
+
+	started, err := store.StartWithLease(ctx, j.ID, ref)
+	if err != nil {
+		t.Fatalf("StartWithLease() error = %v", err)
+	}
+
+	if started.State != job.StateRunning {
+		t.Errorf("State = %q, want %q", started.State, job.StateRunning)
+	}
+	if !started.StartedAt.Equal(later) {
+		t.Errorf("StartedAt = %v, want %v", started.StartedAt, later)
+	}
+	if !started.UpdatedAt.Equal(later) {
+		t.Errorf("UpdatedAt = %v, want %v", started.UpdatedAt, later)
+	}
+}
+
+func TestStartIdempotent(t *testing.T) {
+	now := time.UnixMilli(1_000).UTC()
+	store, _ := newLeaseTestStore(t, now)
+	ctx := context.Background()
+
+	j := newPendingJob(t, 1_000)
+	if err := store.Create(ctx, j); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	ref := mustAcquireRef(t, store, ctx, j.ID, 30*time.Second)
+
+	later := now.Add(2 * time.Second)
+	store.now = func() time.Time { return later }
+
+	first, err := store.StartWithLease(ctx, j.ID, ref)
+	if err != nil {
+		t.Fatalf("primer StartWithLease() error = %v", err)
+	}
+
+	evenLater := later.Add(5 * time.Second)
+	store.now = func() time.Time { return evenLater }
+
+	second, err := store.StartWithLease(ctx, j.ID, ref)
+	if err != nil {
+		t.Fatalf("segundo StartWithLease() error = %v", err)
+	}
+
+	if !second.StartedAt.Equal(first.StartedAt) {
+		t.Fatalf(
+			"StartedAt cambió: %v -> %v",
+			first.StartedAt, second.StartedAt,
+		)
+	}
+}
+
+// TestLeasePersistenceAfterReopen valida que la autorización sobrevive a un
+// cierre normal y a la reapertura con una conexión y un JobStore nuevos.
+func TestLeasePersistenceAfterReopen(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+
+	path := filepath.Join(t.TempDir(), "lease.db")
+
+	db1, err := Open(ctx, path)
+	if err != nil {
+		t.Fatalf("primer Open() error = %v", err)
+	}
+	t.Cleanup(func() { _ = db1.Close() })
+	if err := Migrate(ctx, db1); err != nil {
+		t.Fatalf("primer Migrate() error = %v", err)
+	}
+
+	now := time.UnixMilli(1_000).UTC()
+
+	store1 := NewJobStore(db1)
+	store1.now = func() time.Time { return now }
+
+	j := newPendingJob(t, 1_000)
+	if err := store1.Create(ctx, j); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	acquired, err := store1.AcquireWithLease(
+		ctx, j.ID, "desktop-01", "req-1", 30*time.Second,
+	)
+	if err != nil {
+		t.Fatalf("AcquireWithLease() error = %v", err)
+	}
+
+	if err := db1.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+
+	db2, err := Open(ctx, path)
+	if err != nil {
+		t.Fatalf("segundo Open() error = %v", err)
+	}
+	t.Cleanup(func() { _ = db2.Close() })
+	if err := Migrate(ctx, db2); err != nil {
+		t.Fatalf("segundo Migrate() error = %v", err)
+	}
+
+	store2 := NewJobStore(db2)
+	store2.now = func() time.Time { return now }
+
+	got, err := store2.Get(ctx, j.ID)
+	if err != nil {
+		t.Fatalf("Get() tras reabrir error = %v", err)
+	}
+	if got.State != job.StateAssigned ||
+		got.WorkerID != "desktop-01" ||
+		got.Attempt != 1 {
+		t.Fatalf("lease no persistido: %+v", got)
+	}
+	if got.LeaseToken == "" || got.LeaseToken != acquired.LeaseToken {
+		t.Fatalf(
+			"token = %q, want %q",
+			got.LeaseToken, acquired.LeaseToken,
+		)
+	}
+	if !got.LeaseExpiresAt.Equal(acquired.LeaseExpiresAt) {
+		t.Fatalf(
+			"expiry = %v, want %v",
+			got.LeaseExpiresAt, acquired.LeaseExpiresAt,
+		)
+	}
+
+	// La autorización persiste: el ref recuperado sigue sirviendo.
+	ref := job.LeaseRef{
+		WorkerID: got.WorkerID,
+		Attempt:  got.Attempt,
+		Token:    got.LeaseToken,
+	}
+	started, err := store2.StartWithLease(ctx, j.ID, ref)
+	if err != nil {
+		t.Fatalf("StartWithLease() tras reabrir error = %v", err)
+	}
+	if started.State != job.StateRunning {
+		t.Fatalf("State = %q, want %q", started.State, job.StateRunning)
 	}
 }

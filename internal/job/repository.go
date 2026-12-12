@@ -33,4 +33,10 @@ type Repository interface {
 		ref LeaseRef,
 		ttl time.Duration,
 	) (Job, error)
+
+	StartWithLease(
+		ctx context.Context,
+		jobID string,
+		ref LeaseRef,
+	) (Job, error)
 }

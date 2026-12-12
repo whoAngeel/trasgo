@@ -42,6 +42,21 @@ const renewLeaseSQL = `
 	  AND lease_token = ?
 	  AND lease_expires_at > ?`
 
+// startJobSQL transiciona assigned -> running conservando la autorización.
+// No modifica el lease ni incrementa el attempt.
+const startJobSQL = `
+	UPDATE jobs
+	SET
+		state = 'running',
+		started_at = ?,
+		updated_at = ?
+	WHERE id = ?
+	  AND state = 'assigned'
+	  AND worker_id = ?
+	  AND attempt = ?
+	  AND lease_token = ?
+	  AND lease_expires_at > ?`
+
 // AcquireWithLease reserva un job pendiente o recupera el lease vigente de una
 // solicitud idempotente.
 //
@@ -209,6 +224,70 @@ func (s *JobStore) RenewLease(
 	}
 
 	return renewed, nil
+}
+
+// StartWithLease marca un job asignado como running.
+//
+// Es idempotente: si ya está running con el lease vigente, devuelve el job sin
+// tocar StartedAt. No modifica el lease ni incrementa el attempt.
+func (s *JobStore) StartWithLease(
+	ctx context.Context,
+	jobID string,
+	ref job.LeaseRef,
+) (job.Job, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return job.Job{}, fmt.Errorf("begin start job: %w", err)
+	}
+	defer tx.Rollback()
+
+	now := s.currentTime()
+
+	j, err := getJob(ctx, tx, jobID)
+	if err != nil {
+		return job.Job{}, err
+	}
+
+	if err := job.ValidateLease(j, ref, now); err != nil {
+		return job.Job{}, err
+	}
+
+	if j.State == job.StateRunning {
+		// Idempotente: el rollback diferido libera la transacción sin escritura.
+		return j, nil
+	}
+
+	if j.State != job.StateAssigned {
+		return job.Job{}, job.ErrInvalidTransition
+	}
+
+	row := tx.QueryRowContext(
+		ctx,
+		startJobSQL+" RETURNING "+jobColumns,
+		now.UnixMilli(),
+		now.UnixMilli(),
+		jobID,
+		ref.WorkerID,
+		int64(ref.Attempt),
+		ref.Token,
+		now.UnixMilli(),
+	)
+
+	started, err := scanJob(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			// La fila dejó de cumplir la autorización entre lectura y escritura.
+			return job.Job{}, job.ErrLeaseMismatch
+		}
+
+		return job.Job{}, translateWriteError(writeOpStart, err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return job.Job{}, fmt.Errorf("commit start job: %w", err)
+	}
+
+	return started, nil
 }
 
 func workerHasActiveJob(
