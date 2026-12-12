@@ -27,8 +27,9 @@ func (m *supervisorMsg) InProgress() error {
 
 type renewalClient struct {
 	pb.WorkerServiceClient
-	calls atomic.Int32
-	err   error
+	calls    atomic.Int32
+	err      error
+	response *pb.RenewLeaseResponse
 }
 
 func (f *renewalClient) RenewLease(
@@ -40,9 +41,22 @@ func (f *renewalClient) RenewLease(
 	if f.err != nil {
 		return nil, f.err
 	}
+	if f.response != nil {
+		return f.response, nil
+	}
 
+	ref := in.GetLease()
 	return &pb.RenewLeaseResponse{
-		Lease: &pb.JobLease{Ref: in.GetLease()},
+		Lease: &pb.JobLease{
+			Ref: &pb.LeaseRef{
+				WorkerId: ref.GetWorkerId(),
+				Attempt:  ref.GetAttempt(),
+				Token:    ref.GetToken(),
+			},
+			ExpiresAtUnixMs: time.Now().Add(30 * time.Second).UnixMilli(),
+			TtlSeconds:      30,
+			RemainingMs:     30_000,
+		},
 	}, nil
 }
 
@@ -69,6 +83,15 @@ func testSupervisorRef() *pb.LeaseRef {
 	}
 }
 
+func testSupervisorLease() *pb.JobLease {
+	return &pb.JobLease{
+		Ref:             testSupervisorRef(),
+		ExpiresAtUnixMs: 1_000,
+		TtlSeconds:      30,
+		RemainingMs:     30_000,
+	}
+}
+
 func TestSuperviseRenewsLeaseAndDelivery(t *testing.T) {
 	client := &renewalClient{}
 	msg := &supervisorMsg{}
@@ -78,7 +101,7 @@ func TestSuperviseRenewsLeaseAndDelivery(t *testing.T) {
 		context.Background(),
 		msg,
 		"job-1",
-		testSupervisorRef(),
+		testSupervisorLease(),
 		func(context.Context) (string, error) {
 			time.Sleep(40 * time.Millisecond)
 			return "done", nil
@@ -107,7 +130,7 @@ func TestSuperviseInterruptsOnLeaseRenewalFailure(t *testing.T) {
 		context.Background(),
 		msg,
 		"job-1",
-		testSupervisorRef(),
+		testSupervisorLease(),
 		func(ctx context.Context) (string, error) {
 			<-ctx.Done()
 			return "", ctx.Err()
@@ -127,7 +150,7 @@ func TestSuperviseInterruptsOnDeliveryRenewalFailure(t *testing.T) {
 		context.Background(),
 		msg,
 		"job-1",
-		testSupervisorRef(),
+		testSupervisorLease(),
 		func(ctx context.Context) (string, error) {
 			<-ctx.Done()
 			return "", ctx.Err()
@@ -148,7 +171,7 @@ func TestSuperviseInterruptsOnMaxExecutionTime(t *testing.T) {
 		context.Background(),
 		msg,
 		"job-1",
-		testSupervisorRef(),
+		testSupervisorLease(),
 		func(ctx context.Context) (string, error) {
 			<-ctx.Done()
 			return "", ctx.Err()
@@ -169,7 +192,7 @@ func TestSuperviseReturnsExecutorError(t *testing.T) {
 		context.Background(),
 		msg,
 		"job-1",
-		testSupervisorRef(),
+		testSupervisorLease(),
 		func(context.Context) (string, error) {
 			return "", wantErr
 		},
@@ -191,7 +214,7 @@ func TestSuperviseReturnsSessionCancellation(t *testing.T) {
 		ctx,
 		msg,
 		"job-1",
-		testSupervisorRef(),
+		testSupervisorLease(),
 		func(ctx context.Context) (string, error) {
 			return "", ctx.Err()
 		},

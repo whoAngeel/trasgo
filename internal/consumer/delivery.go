@@ -254,7 +254,7 @@ func (c *Consumer) executeGranted(
 		ctx,
 		msg,
 		jobID,
-		ref,
+		acquired.GetLease(),
 		func(runCtx context.Context) (string, error) {
 			return c.executor.Execute(
 				runCtx,

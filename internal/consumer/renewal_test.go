@@ -7,7 +7,89 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	pb "github.com/whoAngeel/worker/gen/worker/v1"
 )
+
+func TestNextLeaseRenewal(t *testing.T) {
+	c := &Consumer{
+		config: Config{
+			LeaseRenewInterval: 10 * time.Second,
+			RPCTimeout:         3 * time.Second,
+		},
+	}
+
+	tests := []struct {
+		name      string
+		lease     *pb.JobLease
+		wantDelay time.Duration
+		wantErr   bool
+	}{
+		{
+			name: "presupuesto holgado usa el intervalo",
+			lease: &pb.JobLease{
+				Ref:         testSupervisorRef(),
+				RemainingMs: 30_000,
+			},
+			wantDelay: 10 * time.Second,
+		},
+		{
+			name: "presupuesto corto se adelanta",
+			lease: &pb.JobLease{
+				Ref:         testSupervisorRef(),
+				RemainingMs: 8_000,
+			},
+			wantDelay: 5 * time.Second,
+		},
+		{
+			name: "cuatro segundos renueva en uno",
+			lease: &pb.JobLease{
+				Ref:         testSupervisorRef(),
+				RemainingMs: 4_000,
+			},
+			wantDelay: time.Second,
+		},
+		{
+			name: "sin margen para el RPC",
+			lease: &pb.JobLease{
+				Ref:         testSupervisorRef(),
+				RemainingMs: 3_000,
+			},
+			wantErr: true,
+		},
+		{
+			name: "presupuesto cero",
+			lease: &pb.JobLease{
+				Ref:         testSupervisorRef(),
+				RemainingMs: 0,
+			},
+			wantErr: true,
+		},
+		{
+			name:    "lease nil",
+			lease:   nil,
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			delay, err := c.nextLeaseRenewal(tt.lease)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatal("error = nil, want error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("error = %v, want nil", err)
+			}
+			if delay != tt.wantDelay {
+				t.Fatalf("delay = %s, want %s", delay, tt.wantDelay)
+			}
+		})
+	}
+}
 
 func TestRenewDeliveryLoopRenewsAndStops(t *testing.T) {
 	msg := &supervisorMsg{}
@@ -66,7 +148,7 @@ func TestRenewLeaseLoopRenewsAndStops(t *testing.T) {
 		done <- c.renewLeaseLoop(
 			ctx,
 			"job-1",
-			testSupervisorRef(),
+			testSupervisorLease(),
 		)
 	}()
 
@@ -96,10 +178,82 @@ func TestRenewLeaseLoopPropagatesError(t *testing.T) {
 	err := c.renewLeaseLoop(
 		context.Background(),
 		"job-1",
-		testSupervisorRef(),
+		testSupervisorLease(),
 	)
 	if err == nil || !strings.Contains(err.Error(), "renew lease") {
 		t.Fatalf("error = %v, want renew lease error", err)
+	}
+}
+
+func TestRenewLeaseLoopRejectsIdentityChange(t *testing.T) {
+	ref := testSupervisorRef()
+	client := &renewalClient{
+		response: &pb.RenewLeaseResponse{
+			Lease: &pb.JobLease{
+				Ref: &pb.LeaseRef{
+					WorkerId: ref.GetWorkerId(),
+					Attempt:  ref.GetAttempt(),
+					Token:    "other-token",
+				},
+				ExpiresAtUnixMs: time.Now().Add(
+					30 * time.Second,
+				).UnixMilli(),
+				TtlSeconds:  30,
+				RemainingMs: 30_000,
+			},
+		},
+	}
+	c := &Consumer{
+		coordinator: client,
+		config: Config{
+			LeaseRenewInterval: 5 * time.Millisecond,
+			RPCTimeout:         100 * time.Millisecond,
+		},
+	}
+
+	err := c.renewLeaseLoop(
+		context.Background(),
+		"job-1",
+		testSupervisorLease(),
+	)
+	if err == nil || !strings.Contains(err.Error(), "token") {
+		t.Fatalf("error = %v, want token change error", err)
+	}
+}
+
+func TestRenewLeaseLoopRejectsInvalidBudget(t *testing.T) {
+	ref := testSupervisorRef()
+	client := &renewalClient{
+		response: &pb.RenewLeaseResponse{
+			Lease: &pb.JobLease{
+				Ref: &pb.LeaseRef{
+					WorkerId: ref.GetWorkerId(),
+					Attempt:  ref.GetAttempt(),
+					Token:    ref.GetToken(),
+				},
+				ExpiresAtUnixMs: time.Now().Add(
+					30 * time.Second,
+				).UnixMilli(),
+				TtlSeconds:  30,
+				RemainingMs: 0,
+			},
+		},
+	}
+	c := &Consumer{
+		coordinator: client,
+		config: Config{
+			LeaseRenewInterval: 5 * time.Millisecond,
+			RPCTimeout:         100 * time.Millisecond,
+		},
+	}
+
+	err := c.renewLeaseLoop(
+		context.Background(),
+		"job-1",
+		testSupervisorLease(),
+	)
+	if err == nil || !strings.Contains(err.Error(), "remaining budget") {
+		t.Fatalf("error = %v, want remaining budget error", err)
 	}
 }
 

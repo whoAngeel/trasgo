@@ -30,7 +30,7 @@ func (c *Consumer) superviseExecution(
 	ctx context.Context,
 	msg jetstream.Msg,
 	jobID string,
-	ref *pb.LeaseRef,
+	lease *pb.JobLease,
 	run func(context.Context) (string, error),
 ) (string, error) {
 	execCtx, cancel := context.WithTimeout(ctx, c.config.MaxExecutionTime)
@@ -42,7 +42,7 @@ func (c *Consumer) superviseExecution(
 		return c.renewDeliveryLoop(runCtx, msg)
 	})
 	g.Go(func() error {
-		return c.renewLeaseLoop(runCtx, jobID, ref)
+		return c.renewLeaseLoop(runCtx, jobID, lease)
 	})
 
 	var (
