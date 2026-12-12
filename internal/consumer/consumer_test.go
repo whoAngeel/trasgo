@@ -31,24 +31,40 @@ func TestConfigWithDefaults(t *testing.T) {
 	if got.RetryDelay != defaultRetryDelay {
 		t.Errorf("RetryDelay = %s, want %s", got.RetryDelay, defaultRetryDelay)
 	}
-	if got.ExecutionBudget != defaultExecutionBudget {
+	if got.LeaseRenewInterval != defaultLeaseRenewInterval {
 		t.Errorf(
-			"ExecutionBudget = %s, want %s",
-			got.ExecutionBudget,
-			defaultExecutionBudget,
+			"LeaseRenewInterval = %s, want %s",
+			got.LeaseRenewInterval,
+			defaultLeaseRenewInterval,
+		)
+	}
+	if got.AckRenewInterval != defaultAckRenewInterval {
+		t.Errorf(
+			"AckRenewInterval = %s, want %s",
+			got.AckRenewInterval,
+			defaultAckRenewInterval,
+		)
+	}
+	if got.MaxExecutionTime != defaultMaxExecutionTime {
+		t.Errorf(
+			"MaxExecutionTime = %s, want %s",
+			got.MaxExecutionTime,
+			defaultMaxExecutionTime,
 		)
 	}
 }
 
 func TestConfigWithDefaultsKeepsExplicitValues(t *testing.T) {
 	input := Config{
-		WorkerID:        "desktop-01",
-		NATSURL:         "nats://broker:4222",
-		CoordinatorAddr: "coordinator:50051",
-		FetchWait:       time.Second,
-		RPCTimeout:      2 * time.Second,
-		RetryDelay:      3 * time.Second,
-		ExecutionBudget: 5 * time.Second,
+		WorkerID:           "desktop-01",
+		NATSURL:            "nats://broker:4222",
+		CoordinatorAddr:    "coordinator:50051",
+		FetchWait:          time.Second,
+		RPCTimeout:         2 * time.Second,
+		RetryDelay:         3 * time.Second,
+		LeaseRenewInterval: 8 * time.Second,
+		AckRenewInterval:   9 * time.Second,
+		MaxExecutionTime:   10 * time.Minute,
 	}
 
 	got := input.withDefaults()
@@ -59,12 +75,85 @@ func TestConfigWithDefaultsKeepsExplicitValues(t *testing.T) {
 }
 
 func TestConfigValidate(t *testing.T) {
-	if err := (Config{}).Validate(); err == nil {
-		t.Fatal("Validate() error = nil, want error for empty worker ID")
+	valid := Config{
+		WorkerID:           "desktop-01",
+		RPCTimeout:         3 * time.Second,
+		LeaseRenewInterval: 10 * time.Second,
+		AckRenewInterval:   10 * time.Second,
+		MaxExecutionTime:   5 * time.Minute,
 	}
 
-	if err := (Config{WorkerID: "desktop-01"}).Validate(); err != nil {
-		t.Fatalf("Validate() error = %v, want nil", err)
+	tests := []struct {
+		name    string
+		config  Config
+		wantErr bool
+	}{
+		{
+			name:    "worker ID vacío",
+			config:  Config{},
+			wantErr: true,
+		},
+		{
+			name:   "válida",
+			config: valid,
+		},
+		{
+			name: "lease renew cero",
+			config: func() Config {
+				c := valid
+				c.LeaseRenewInterval = 0
+				return c
+			}(),
+			wantErr: true,
+		},
+		{
+			name: "ack renew cero",
+			config: func() Config {
+				c := valid
+				c.AckRenewInterval = 0
+				return c
+			}(),
+			wantErr: true,
+		},
+		{
+			name: "max execution cero",
+			config: func() Config {
+				c := valid
+				c.MaxExecutionTime = 0
+				return c
+			}(),
+			wantErr: true,
+		},
+		{
+			name: "lease renew sin margen",
+			config: func() Config {
+				c := valid
+				c.LeaseRenewInterval = 28 * time.Second
+				return c
+			}(),
+			wantErr: true,
+		},
+		{
+			name: "ack renew sin margen",
+			config: func() Config {
+				c := valid
+				c.AckRenewInterval = 28 * time.Second
+				return c
+			}(),
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.config.Validate()
+			if tt.wantErr && err == nil {
+				t.Fatal("Validate() error = nil, want error")
+			}
+			if !tt.wantErr && err != nil {
+				t.Fatalf("Validate() error = %v, want nil", err)
+			}
+		})
 	}
 }
 

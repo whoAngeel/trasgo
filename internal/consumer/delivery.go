@@ -34,7 +34,6 @@ func (c *Consumer) handleDelivery(
 	ctx context.Context,
 	msg jetstream.Msg,
 ) error {
-	fetchedAt := time.Now()
 	sequence, delivered := deliveryFields(msg)
 
 	jobID, ok := decodeJobMessage(msg)
@@ -97,7 +96,7 @@ func (c *Consumer) handleDelivery(
 			delivered,
 		)
 
-		return c.executeGranted(ctx, msg, acquired, fetchedAt)
+		return c.executeGranted(ctx, msg, acquired)
 
 	case pb.AcquireJobDecision_ACQUIRE_JOB_DECISION_RETRY_LATER:
 		return c.retryLater(msg)
@@ -195,14 +194,13 @@ func validateGranted(
 //  1. marcar el worker como ocupado,
 //  2. confirmar StartJob,
 //  3. construir el Task desde el assignment del coordinador,
-//  4. ejecutar,
+//  4. ejecutar bajo supervisión (renovando lease y AckWait),
 //  5. registrar CompleteJob o FailJob,
 //  6. confirmar la entrega con DoubleAck.
 func (c *Consumer) executeGranted(
 	ctx context.Context,
 	msg jetstream.Msg,
 	acquired *pb.AcquireJobResponse,
-	fetchedAt time.Time,
 ) error {
 	c.busy.Store(true)
 	defer c.busy.Store(false)
@@ -210,22 +208,6 @@ func (c *Consumer) executeGranted(
 	assignment := acquired.GetAssignment()
 	jobID := assignment.GetJobId()
 	ref := leaseRef(acquired.GetLease())
-
-	execDeadline, ok := c.executionDeadline(
-		fetchedAt,
-		acquired.GetLease(),
-	)
-	if !ok {
-		// Sin presupuesto para ejecutar y finalizar con holgura: no se
-		// arranca el executor ni se confirma la entrega. El Reaper podrá
-		// recuperar el job cuando venza el lease.
-		log.Printf(
-			"consumer: insufficient lease budget for job %s (remaining=%dms)",
-			jobID,
-			acquired.GetLease().GetRemainingMs(),
-		)
-		return nil
-	}
 
 	// La transición a RUNNING debe ser aceptada por el coordinador antes de
 	// ejecutar. StartJob es unary precisamente para tener esa confirmación.
@@ -260,9 +242,6 @@ func (c *Consumer) executeGranted(
 		Input: assignment.GetInput(),
 	}
 
-	execCtx, cancelExec := context.WithDeadline(ctx, execDeadline)
-	defer cancelExec()
-
 	log.Printf(
 		"consumer: executing worker=%s job_id=%s type=%s",
 		c.config.WorkerID,
@@ -271,13 +250,26 @@ func (c *Consumer) executeGranted(
 	)
 
 	execStarted := time.Now()
-	result, execErr := c.executor.Execute(execCtx, task, func(uint32) error {
-		// El progreso se enviará por el stream Connect en una etapa posterior.
-		return execCtx.Err()
-	})
+	result, execErr := c.superviseExecution(
+		ctx,
+		msg,
+		jobID,
+		ref,
+		func(runCtx context.Context) (string, error) {
+			return c.executor.Execute(
+				runCtx,
+				task,
+				func(uint32) error {
+					// El progreso se enviará por el stream Connect en una
+					// etapa posterior.
+					return runCtx.Err()
+				},
+			)
+		},
+	)
 	execDuration := time.Since(execStarted).Round(time.Millisecond)
 
-	// Interrupción: no es un fallo definitivo del job. Sin FailJob y sin ACK.
+	// Interrupción de la sesión: no es un fallo definitivo del job.
 	if ctx.Err() != nil {
 		log.Printf(
 			"consumer: execution interrupted worker=%s job_id=%s duration=%s err=%v",
@@ -289,22 +281,8 @@ func (c *Consumer) executeGranted(
 		return ctx.Err()
 	}
 
-	// La cancelación es cooperativa: el executor puede devolver éxito tras
-	// agotarse su presupuesto. No aceptamos un resultado fuera de deadline.
-	if err := execCtx.Err(); err != nil {
-		log.Printf(
-			"consumer: execution budget exhausted worker=%s job_id=%s duration=%s err=%v",
-			c.config.WorkerID,
-			jobID,
-			execDuration,
-			err,
-		)
-		return nil
-	}
-
-	if execErr != nil &&
-		(errors.Is(execErr, context.Canceled) ||
-			errors.Is(execErr, context.DeadlineExceeded)) {
+	// Renovación fallida o MaxExecutionTime agotado: sin FailJob y sin ACK.
+	if errors.Is(execErr, errExecutionInterrupted) {
 		log.Printf(
 			"consumer: execution interrupted worker=%s job_id=%s duration=%s err=%v",
 			c.config.WorkerID,

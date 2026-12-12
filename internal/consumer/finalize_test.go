@@ -77,9 +77,11 @@ func newFinalizeTestConsumer(client pb.WorkerServiceClient) *Consumer {
 		coordinator: client,
 		executor:    executor.New(),
 		config: Config{
-			WorkerID:        "desktop-01",
-			RPCTimeout:      time.Second,
-			ExecutionBudget: 5 * time.Second,
+			WorkerID:           "desktop-01",
+			RPCTimeout:         time.Second,
+			LeaseRenewInterval: time.Second,
+			AckRenewInterval:   time.Second,
+			MaxExecutionTime:   time.Minute,
 		},
 		busy: new(atomic.Bool),
 	}
@@ -199,7 +201,6 @@ func TestExecuteGrantedInterruptionDoesNotFailJob(t *testing.T) {
 		ctx,
 		nil,
 		validGrantedResponse("job-1"),
-		time.Now(),
 	)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("executeGranted() error = %v, want %v", err, context.Canceled)
@@ -209,34 +210,6 @@ func TestExecuteGrantedInterruptionDoesNotFailJob(t *testing.T) {
 	}
 	if fake.completeCalls != 0 {
 		t.Fatalf("CompleteJob calls = %d, want 0", fake.completeCalls)
-	}
-}
-
-func TestExecuteGrantedSkipsWithoutBudget(t *testing.T) {
-	fake := &fakeFinalizeClient{}
-	c := newFinalizeTestConsumer(fake)
-
-	resp := validGrantedResponse("job-1")
-	resp.Lease.RemainingMs = 1_000
-
-	err := c.executeGranted(
-		context.Background(),
-		nil,
-		resp,
-		time.Now(),
-	)
-	if err != nil {
-		t.Fatalf("executeGranted() error = %v, want nil", err)
-	}
-	if fake.startCalls != 0 {
-		t.Fatalf("StartJob calls = %d, want 0", fake.startCalls)
-	}
-	if fake.completeCalls != 0 || fake.failCalls != 0 {
-		t.Fatalf(
-			"CompleteJob/FailJob calls = %d/%d, want 0/0",
-			fake.completeCalls,
-			fake.failCalls,
-		)
 	}
 }
 

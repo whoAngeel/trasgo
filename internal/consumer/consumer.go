@@ -21,12 +21,17 @@ import (
 const (
 	defaultCoordinatorAddr = "localhost:50051"
 	defaultFetchWait       = 2 * time.Second
-	defaultRPCTimeout      = 5 * time.Second
+	defaultRPCTimeout      = 3 * time.Second
 	defaultRetryDelay      = 2 * time.Second
 
-	// defaultExecutionBudget es el tiempo mínimo que debe quedar en el lease
-	// para iniciar el executor. Valor del laboratorio (trabajos cortos).
-	defaultExecutionBudget = 5 * time.Second
+	defaultLeaseRenewInterval = 10 * time.Second
+	defaultAckRenewInterval   = 10 * time.Second
+	defaultMaxExecutionTime   = 5 * time.Minute
+
+	// TTL fijados por el coordinador y el broker. Se usan para validar que
+	// los intervalos de renovación dejen margen suficiente.
+	leaseTTL = 30 * time.Second
+	ackWait  = 30 * time.Second
 
 	natsConnectTimeout    = 3 * time.Second
 	consumerLookupTimeout = 5 * time.Second
@@ -44,15 +49,41 @@ type Config struct {
 	RPCTimeout time.Duration
 	RetryDelay time.Duration
 
-	// ExecutionBudget es el tiempo mínimo que debe quedar en el lease antes
-	// de iniciar el executor. Restricción temporal del laboratorio.
-	ExecutionBudget time.Duration
+	// El supervisor renueva el lease y el AckWait mientras el executor
+	// trabaja. MaxExecutionTime limita el ciclo completo aunque la
+	// renovación permita continuar indefinidamente.
+	LeaseRenewInterval time.Duration
+	AckRenewInterval   time.Duration
+	MaxExecutionTime   time.Duration
 }
 
 // Validate comprueba los campos imprescindibles antes de abrir conexiones.
 func (c Config) Validate() error {
 	if c.WorkerID == "" {
 		return errors.New("worker ID is required")
+	}
+	if c.LeaseRenewInterval <= 0 {
+		return errors.New("lease renew interval must be positive")
+	}
+	if c.AckRenewInterval <= 0 {
+		return errors.New("ack renew interval must be positive")
+	}
+	if c.MaxExecutionTime <= 0 {
+		return errors.New("max execution time must be positive")
+	}
+	if c.LeaseRenewInterval+c.RPCTimeout >= leaseTTL {
+		return fmt.Errorf(
+			"lease renew interval %s leaves no margin before lease TTL %s",
+			c.LeaseRenewInterval,
+			leaseTTL,
+		)
+	}
+	if c.AckRenewInterval+c.RPCTimeout >= ackWait {
+		return fmt.Errorf(
+			"ack renew interval %s leaves no margin before ack wait %s",
+			c.AckRenewInterval,
+			ackWait,
+		)
 	}
 	return nil
 }
@@ -73,8 +104,14 @@ func (c Config) withDefaults() Config {
 	if c.RetryDelay <= 0 {
 		c.RetryDelay = defaultRetryDelay
 	}
-	if c.ExecutionBudget <= 0 {
-		c.ExecutionBudget = defaultExecutionBudget
+	if c.LeaseRenewInterval <= 0 {
+		c.LeaseRenewInterval = defaultLeaseRenewInterval
+	}
+	if c.AckRenewInterval <= 0 {
+		c.AckRenewInterval = defaultAckRenewInterval
+	}
+	if c.MaxExecutionTime <= 0 {
+		c.MaxExecutionTime = defaultMaxExecutionTime
 	}
 	return c
 }
