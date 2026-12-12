@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"net/http"
 	"time"
 
@@ -9,16 +10,32 @@ import (
 	"github.com/whoAngeel/worker/internal/worker"
 )
 
+// JobPublisher encola un job para su ejecución en el broker.
+type JobPublisher interface {
+	PublishJob(ctx context.Context, jobID string) error
+}
+
 type API struct {
-	jobs    *job.Store
-	workers *worker.Registry
-	ttl     time.Duration
+	jobs      *job.Store
+	workers   *worker.Registry
+	ttl       time.Duration
+	publisher JobPublisher
+}
+
+type Option func(*API)
+
+// WithPublisher habilita la publicación de jobs en JetStream al crearlos.
+func WithPublisher(publisher JobPublisher) Option {
+	return func(a *API) {
+		a.publisher = publisher
+	}
 }
 
 func New(
 	jobs *job.Store,
 	workers *worker.Registry,
 	ttl time.Duration,
+	opts ...Option,
 ) *gin.Engine {
 
 	api := &API{
@@ -26,6 +43,10 @@ func New(
 		workers: workers,
 		ttl:     ttl,
 	}
+	for _, opt := range opts {
+		opt(api)
+	}
+
 	router := gin.New()
 
 	router.Use(gin.Logger())

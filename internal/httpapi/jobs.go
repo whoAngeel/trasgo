@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"errors"
+	"log"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -44,6 +45,23 @@ func (a *API) createJob(c *gin.Context) {
 	if err := a.jobs.Create(j); err != nil {
 		writeJobError(c, err)
 		return
+	}
+
+	if a.publisher != nil {
+		if err := a.publisher.PublishJob(
+			c.Request.Context(),
+			j.ID,
+		); err != nil {
+			log.Printf(
+				"httpapi: publish job %s: %v",
+				j.ID,
+				err,
+			)
+			c.JSON(http.StatusServiceUnavailable, gin.H{
+				"error": "job queue unavailable",
+			})
+			return
+		}
 	}
 
 	c.Header("Location", "/api/v1/jobs/"+j.ID)

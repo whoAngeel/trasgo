@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"sync/atomic"
 	"time"
 
@@ -257,12 +258,19 @@ func openNATS(
 // FetchWait. Un fetch vacío (sin mensajes antes del timeout) no es un error;
 // solo un fallo real del broker corta el bucle.
 func (c *Consumer) Run(ctx context.Context) error {
+	log.Printf("consumer: started worker=%s", c.config.WorkerID)
+
 	for ctx.Err() == nil {
 		batch, err := c.broker.Fetch(
 			1,
 			jetstream.FetchMaxWait(c.config.FetchWait),
 		)
 		if err != nil {
+			log.Printf(
+				"consumer: fetch failed worker=%s err=%v",
+				c.config.WorkerID,
+				err,
+			)
 			return fmt.Errorf("fetch job: %w", err)
 		}
 
@@ -273,9 +281,20 @@ func (c *Consumer) Run(ctx context.Context) error {
 		}
 
 		if err := batch.Error(); err != nil {
+			log.Printf(
+				"consumer: fetch batch failed worker=%s err=%v",
+				c.config.WorkerID,
+				err,
+			)
 			return fmt.Errorf("fetch batch: %w", err)
 		}
 	}
+
+	log.Printf(
+		"consumer: stopped worker=%s err=%v",
+		c.config.WorkerID,
+		ctx.Err(),
+	)
 
 	return ctx.Err()
 }

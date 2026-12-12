@@ -15,10 +15,14 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
 	pb "github.com/whoAngeel/worker/gen/worker/v1"
 	"github.com/whoAngeel/worker/internal/grpcapi"
 	"github.com/whoAngeel/worker/internal/httpapi"
 	"github.com/whoAngeel/worker/internal/job"
+	"github.com/whoAngeel/worker/internal/messaging"
 	"github.com/whoAngeel/worker/internal/worker"
 )
 
@@ -210,10 +214,43 @@ func main() {
 	registry := worker.NewRegistry()
 	jobStore := job.NewStore()
 
+	ctx, stop := signal.NotifyContext(
+		context.Background(),
+		os.Interrupt,
+		syscall.SIGTERM,
+	)
+	defer stop()
+
+	nc, err := nats.Connect(
+		nats.DefaultURL,
+		nats.Name("coordinator"),
+		nats.Timeout(3*time.Second),
+	)
+	if err != nil {
+		log.Fatalf("connect nats: %v", err)
+	}
+	defer nc.Close()
+
+	js, err := jetstream.New(nc)
+	if err != nil {
+		log.Fatalf("create jetstream client: %v", err)
+	}
+
+	topologyCtx, cancelTopology := context.WithTimeout(
+		ctx,
+		5*time.Second,
+	)
+	err = messaging.EnsureTopology(topologyCtx, js)
+	cancelTopology()
+	if err != nil {
+		log.Fatalf("ensure topology: %v", err)
+	}
+
 	router := httpapi.New(
 		jobStore,
 		registry,
 		workerTTL,
+		httpapi.WithPublisher(messaging.NewPublisher(js)),
 	)
 	httpServer := &http.Server{
 		Addr:              "127.0.0.1:3051",
@@ -224,13 +261,6 @@ func main() {
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    16 * 1024,
 	}
-
-	ctx, stop := signal.NotifyContext(
-		context.Background(),
-		os.Interrupt,
-		syscall.SIGTERM,
-	)
-	defer stop()
 
 	api := grpcapi.New(jobStore, registry, grpcapi.Config{
 		WorkerTTL: workerTTL,

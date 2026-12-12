@@ -35,12 +35,27 @@ func (c *Consumer) handleDelivery(
 	msg jetstream.Msg,
 ) error {
 	fetchedAt := time.Now()
+	sequence, delivered := deliveryFields(msg)
 
 	jobID, ok := decodeJobMessage(msg)
 	if !ok {
 		// Mensaje envenenado: Term detiene la redelivery. No hay DLQ todavía.
+		log.Printf(
+			"consumer: message rejected worker=%s stream_sequence=%d num_delivered=%d reason=decode",
+			c.config.WorkerID,
+			sequence,
+			delivered,
+		)
 		return msg.Term()
 	}
+
+	log.Printf(
+		"consumer: message received worker=%s job_id=%s stream_sequence=%d num_delivered=%d",
+		c.config.WorkerID,
+		jobID,
+		sequence,
+		delivered,
+	)
 
 	// Un RequestID por entrega. Los reintentos del mismo AcquireJob lo
 	// reutilizan; una nueva entrega o un nuevo intento de ejecución no.
@@ -63,12 +78,24 @@ func (c *Consumer) handleDelivery(
 			c.config.WorkerID,
 		); err != nil {
 			log.Printf(
-				"consumer: invalid granted response for job %s: %v",
+				"consumer: invalid granted response worker=%s job_id=%s stream_sequence=%d num_delivered=%d err=%v",
+				c.config.WorkerID,
 				jobID,
+				sequence,
+				delivered,
 				err,
 			)
 			return c.retryLater(msg)
 		}
+
+		log.Printf(
+			"consumer: acquisition granted worker=%s job_id=%s attempt=%d stream_sequence=%d num_delivered=%d",
+			c.config.WorkerID,
+			jobID,
+			acquired.GetLease().GetRef().GetAttempt(),
+			sequence,
+			delivered,
+		)
 
 		return c.executeGranted(ctx, msg, acquired, fetchedAt)
 
@@ -76,6 +103,13 @@ func (c *Consumer) handleDelivery(
 		return c.retryLater(msg)
 
 	case pb.AcquireJobDecision_ACQUIRE_JOB_DECISION_ALREADY_TERMINAL:
+		log.Printf(
+			"consumer: job already terminal worker=%s job_id=%s stream_sequence=%d num_delivered=%d",
+			c.config.WorkerID,
+			jobID,
+			sequence,
+			delivered,
+		)
 		return c.acknowledge(ctx, msg)
 
 	default:
@@ -177,6 +211,13 @@ func (c *Consumer) executeGranted(
 	jobID := assignment.GetJobId()
 	ref := leaseRef(acquired.GetLease())
 
+	log.Printf(
+		"consumer: job started worker=%s job_id=%s attempt=%d",
+		c.config.WorkerID,
+		jobID,
+		ref.GetAttempt(),
+	)
+
 	execDeadline, ok := c.executionDeadline(
 		fetchedAt,
 		acquired.GetLease(),
@@ -221,25 +262,61 @@ func (c *Consumer) executeGranted(
 	execCtx, cancelExec := context.WithDeadline(ctx, execDeadline)
 	defer cancelExec()
 
+	log.Printf(
+		"consumer: executing worker=%s job_id=%s type=%s",
+		c.config.WorkerID,
+		jobID,
+		task.Type,
+	)
+
+	execStarted := time.Now()
 	result, execErr := c.executor.Execute(execCtx, task, func(uint32) error {
 		// El progreso se enviará por el stream Connect en una etapa posterior.
 		return execCtx.Err()
 	})
+	execDuration := time.Since(execStarted).Round(time.Millisecond)
 
 	// Interrupción: no es un fallo definitivo del job. Sin FailJob y sin ACK.
 	if ctx.Err() != nil {
+		log.Printf(
+			"consumer: execution interrupted worker=%s job_id=%s duration=%s err=%v",
+			c.config.WorkerID,
+			jobID,
+			execDuration,
+			ctx.Err(),
+		)
 		return ctx.Err()
 	}
 	if execErr != nil &&
 		(errors.Is(execErr, context.Canceled) ||
 			errors.Is(execErr, context.DeadlineExceeded)) {
-		log.Printf("consumer: job %s interrupted: %v", jobID, execErr)
+		log.Printf(
+			"consumer: execution interrupted worker=%s job_id=%s duration=%s err=%v",
+			c.config.WorkerID,
+			jobID,
+			execDuration,
+			execErr,
+		)
 		return nil
 	}
 
 	if execErr != nil {
+		log.Printf(
+			"consumer: execution failed worker=%s job_id=%s duration=%s err=%v",
+			c.config.WorkerID,
+			jobID,
+			execDuration,
+			execErr,
+		)
 		return c.finishFailure(ctx, msg, jobID, ref, execErr)
 	}
+
+	log.Printf(
+		"consumer: execution completed worker=%s job_id=%s duration=%s",
+		c.config.WorkerID,
+		jobID,
+		execDuration,
+	)
 
 	return c.finishSuccess(ctx, msg, jobID, ref, result)
 }
@@ -260,6 +337,12 @@ func (c *Consumer) finishSuccess(
 		return err
 	}
 
+	log.Printf(
+		"consumer: job completed worker=%s job_id=%s",
+		c.config.WorkerID,
+		jobID,
+	)
+
 	return c.acknowledge(ctx, msg)
 }
 
@@ -278,6 +361,12 @@ func (c *Consumer) finishFailure(
 		}
 		return err
 	}
+
+	log.Printf(
+		"consumer: job failed worker=%s job_id=%s",
+		c.config.WorkerID,
+		jobID,
+	)
 
 	return c.acknowledge(ctx, msg)
 }
@@ -405,10 +494,40 @@ func (c *Consumer) acknowledge(
 	ackCtx, cancel := context.WithTimeout(ctx, c.config.RPCTimeout)
 	defer cancel()
 
-	return msg.DoubleAck(ackCtx)
+	err := msg.DoubleAck(ackCtx)
+
+	sequence, delivered := deliveryFields(msg)
+	if err != nil {
+		log.Printf(
+			"consumer: delivery ack failed worker=%s stream_sequence=%d num_delivered=%d err=%v",
+			c.config.WorkerID,
+			sequence,
+			delivered,
+			err,
+		)
+		return err
+	}
+
+	log.Printf(
+		"consumer: delivery acknowledged worker=%s stream_sequence=%d num_delivered=%d",
+		c.config.WorkerID,
+		sequence,
+		delivered,
+	)
+
+	return nil
 }
 
 func (c *Consumer) retryLater(msg jetstream.Msg) error {
+	sequence, delivered := deliveryFields(msg)
+	log.Printf(
+		"consumer: delivery retry scheduled worker=%s stream_sequence=%d num_delivered=%d delay=%s",
+		c.config.WorkerID,
+		sequence,
+		delivered,
+		c.config.RetryDelay,
+	)
+
 	if c.config.RetryDelay <= 0 {
 		return msg.Nak()
 	}
@@ -422,4 +541,17 @@ func leaseRef(lease *pb.JobLease) *pb.LeaseRef {
 		Attempt:  lease.GetRef().GetAttempt(),
 		Token:    lease.GetRef().GetToken(),
 	}
+}
+
+func deliveryFields(msg jetstream.Msg) (uint64, uint64) {
+	if msg == nil {
+		return 0, 0
+	}
+
+	meta, err := msg.Metadata()
+	if err != nil {
+		return 0, 0
+	}
+
+	return meta.Sequence.Stream, meta.NumDelivered
 }
