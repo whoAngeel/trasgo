@@ -34,7 +34,7 @@ allocator cache stay mapped until the process exits.
 
 | Platform | Backend | torch | Status |
 |---|---|---|---|
-| Omarchy Linux, RTX 4070 12 GB, driver 620.73.04 | CUDA 13.2 (`cu132` wheel) | 2.15.0 | device resolution verified; smoke test pending |
+| Omarchy Linux, RTX 4070 12 GB, driver 620.73.04 | CUDA 13.2 (`cu132` wheel) | 2.15.0 | unit + hardware tests, smoke test and VRAM release on process exit verified |
 | Debian 13 VM, no GPU | CPU | 2.15.0+cpu (test-only) | unit tests and CPU smoke test verified |
 | Windows | — | — | not tested; PyPI torch is CPU-only there |
 | macOS (MPS) | — | — | not tested |
