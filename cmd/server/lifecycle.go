@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/whoAngeel/worker/internal/job"
+	"github.com/whoAngeel/worker/internal/outbox"
 )
 
 // shutdownTimeout acota el apagado total. Los streams bidireccionales pueden
@@ -26,6 +27,7 @@ func serve(
 	listener net.Listener,
 	httpServer *http.Server,
 	repository job.Repository,
+	relay *outbox.Relay,
 ) error {
 	g, runCtx := errgroup.WithContext(ctx)
 
@@ -60,6 +62,10 @@ func serve(
 			leaseReapInterval,
 			maxLeaseAttempts,
 		)
+	})
+
+	g.Go(func() error {
+		return relay.Run(runCtx)
 	})
 
 	g.Go(func() error {

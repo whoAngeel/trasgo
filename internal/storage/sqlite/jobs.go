@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
 	sqlitedriver "modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/whoAngeel/worker/internal/job"
+	"github.com/whoAngeel/worker/internal/outbox"
 )
 
 // writeOp identifica la operación de escritura para traducir un error de
@@ -56,18 +58,24 @@ func (s *JobStore) currentTime() time.Time {
 
 var _ job.Repository = (*JobStore)(nil)
 
-// Create inserta un job pendiente.
+// Create inserta un job pendiente y su evento outbox job.created.
 //
-// Conserva las validaciones del Store en memoria: ID no vacío y estado
-// pending. Una violación de clave primaria se traduce a ErrAlreadyExists;
-// otras violaciones de restricción se tratan como datos inválidos y el resto
-// se propaga como error de infraestructura.
+// El contrato de Create incluye registrar la intención de publicación: ambas
+// escrituras se confirman o se revierten juntas. El llamador no debe ejecutar
+// un Create y un alta de Outbox por separado, porque eso reproduciría la
+// ventana de dual write que el Outbox elimina.
 func (s *JobStore) Create(ctx context.Context, j job.Job) error {
 	if err := job.ValidateNew(j); err != nil {
 		return err
 	}
 
-	_, err := s.db.ExecContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin create job: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO jobs (
 			id, type, input, state, progress, attempt,
 			created_at, updated_at
@@ -83,6 +91,26 @@ func (s *JobStore) Create(ctx context.Context, j job.Job) error {
 	)
 	if err != nil {
 		return translateWriteError(writeOpCreate, err)
+	}
+
+	now := s.currentTime()
+
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO outbox (
+			id, job_id, event_type, created_at, next_attempt_at
+		) VALUES (?, ?, ?, ?, ?)`,
+		uuid.NewString(),
+		j.ID,
+		outbox.EventJobCreated,
+		now.UnixMilli(),
+		now.UnixMilli(),
+	)
+	if err != nil {
+		return fmt.Errorf("insert outbox event: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit create job: %w", err)
 	}
 
 	return nil

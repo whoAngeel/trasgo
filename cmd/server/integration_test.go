@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -17,6 +18,8 @@ import (
 	pb "github.com/whoAngeel/worker/gen/worker/v1"
 	"github.com/whoAngeel/worker/internal/httpapi"
 	"github.com/whoAngeel/worker/internal/job"
+	"github.com/whoAngeel/worker/internal/outbox"
+	"github.com/whoAngeel/worker/internal/storage/sqlite"
 	"github.com/whoAngeel/worker/internal/worker"
 )
 
@@ -373,5 +376,113 @@ func TestIntegrationReaper(t *testing.T) {
 	}
 	if got.LeaseToken != "" {
 		t.Error("LeaseToken persistido, want vacío")
+	}
+}
+
+type signalingRepository struct {
+	outbox.Repository
+	done chan struct{}
+}
+
+func (s *signalingRepository) MarkPublished(
+	ctx context.Context,
+	id string,
+) error {
+	if err := s.Repository.MarkPublished(ctx, id); err != nil {
+		return err
+	}
+
+	select {
+	case s.done <- struct{}{}:
+	default:
+	}
+
+	return nil
+}
+
+type recordingPublisher struct {
+	jobs chan string
+}
+
+func (p *recordingPublisher) PublishJob(
+	_ context.Context,
+	jobID string,
+) error {
+	p.jobs <- jobID
+	return nil
+}
+
+// TestIntegrationOutboxRelayPublishesCreatedJob conecta el flujo completo:
+// Create persiste job + evento, el relay lo publica y marca published_at.
+func TestIntegrationOutboxRelayPublishesCreatedJob(t *testing.T) {
+	repo, db := newTestStorage(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	j, err := job.New(job.TypeSimulation, "input")
+	if err != nil {
+		t.Fatalf("job.New() error = %v", err)
+	}
+	if err := repo.Create(ctx, j); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+
+	publisher := &recordingPublisher{
+		jobs: make(chan string, 1),
+	}
+	repository := &signalingRepository{
+		Repository: sqlite.NewOutboxStore(db),
+		done:       make(chan struct{}, 1),
+	}
+
+	relay, err := outbox.NewRelay(
+		repository,
+		publisher,
+		outbox.Config{
+			PollInterval:   time.Millisecond,
+			PublishTimeout: time.Second,
+			BatchSize:      10,
+		},
+	)
+	if err != nil {
+		t.Fatalf("NewRelay() error = %v", err)
+	}
+
+	runCtx, stop := context.WithCancel(ctx)
+	done := make(chan error, 1)
+
+	go func() { done <- relay.Run(runCtx) }()
+
+	select {
+	case jobID := <-publisher.jobs:
+		if jobID != j.ID {
+			t.Errorf("publicado = %q, want %q", jobID, j.ID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("el relay no publicó el job")
+	}
+
+	select {
+	case <-repository.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("el relay no confirmó la publicación")
+	}
+
+	stop()
+
+	if err := <-done; err != nil {
+		t.Fatalf("Run() error = %v, want nil", err)
+	}
+
+	var publishedAt sql.NullInt64
+	if err := db.QueryRowContext(
+		ctx,
+		"SELECT published_at FROM outbox WHERE job_id = ?",
+		j.ID,
+	).Scan(&publishedAt); err != nil {
+		t.Fatalf("SELECT published_at error = %v", err)
+	}
+	if !publishedAt.Valid {
+		t.Error("published_at = NULL, want confirmado")
 	}
 }

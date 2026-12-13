@@ -23,6 +23,7 @@ import (
 	"github.com/whoAngeel/worker/internal/grpcapi"
 	"github.com/whoAngeel/worker/internal/httpapi"
 	"github.com/whoAngeel/worker/internal/messaging"
+	"github.com/whoAngeel/worker/internal/outbox"
 	"github.com/whoAngeel/worker/internal/storage/sqlite"
 	"github.com/whoAngeel/worker/internal/worker"
 )
@@ -270,12 +271,20 @@ func run() error {
 
 	server := grpc.NewServer()
 
-	router := httpapi.New(
-		repository,
-		registry,
-		workerTTL,
-		httpapi.WithPublisher(messaging.NewPublisher(js)),
+	relay, err := outbox.NewRelay(
+		sqlite.NewOutboxStore(db),
+		messaging.NewPublisher(js),
+		outbox.Config{
+			PollInterval:   outbox.DefaultPollInterval,
+			PublishTimeout: outbox.DefaultPublishTimeout,
+			BatchSize:      outbox.DefaultBatchSize,
+		},
 	)
+	if err != nil {
+		return fmt.Errorf("create outbox relay: %w", err)
+	}
+
+	router := httpapi.New(repository, registry, workerTTL)
 	httpServer := &http.Server{
 		Addr:              "127.0.0.1:3051",
 		Handler:           router,
@@ -299,6 +308,6 @@ func run() error {
 	log.Println("Worker server is running on 127.0.0.1:50051")
 
 	return serve(
-		ctx, server, listener, httpServer, repository,
+		ctx, server, listener, httpServer, repository, relay,
 	)
 }

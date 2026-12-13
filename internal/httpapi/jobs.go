@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"errors"
-	"log"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -45,26 +44,6 @@ func (a *API) createJob(c *gin.Context) {
 	if err := a.jobs.Create(c.Request.Context(), j); err != nil {
 		writeJobError(c, err)
 		return
-	}
-
-	// Create y PublishJob son operaciones independientes: si la publicación
-	// falla, el job ya quedó persistido como pending. El Transactional Outbox
-	// eliminará esta ventana; el 503 no revierte el Create.
-	if a.publisher != nil {
-		if err := a.publisher.PublishJob(
-			c.Request.Context(),
-			j.ID,
-		); err != nil {
-			log.Printf(
-				"httpapi: publish job %s: %v",
-				j.ID,
-				err,
-			)
-			c.JSON(http.StatusServiceUnavailable, gin.H{
-				"error": "job queue unavailable",
-			})
-			return
-		}
 	}
 
 	c.Header("Location", "/api/v1/jobs/"+j.ID)
