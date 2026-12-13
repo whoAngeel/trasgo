@@ -11,27 +11,20 @@ import (
 const (
 	DefaultPollInterval   = 1 * time.Second
 	DefaultPublishTimeout = 3 * time.Second
+	DefaultStorageTimeout = 3 * time.Second
 	DefaultBatchSize      = 10
-
-	initialBackoff = 2 * time.Second
-	maxBackoff     = 60 * time.Second
+	DefaultRetryBaseDelay = 2 * time.Second
+	DefaultRetryMaxDelay  = 60 * time.Second
 )
-
-// Publisher publica el mensaje de creación de un job.
-//
-// Reutilizamos messaging.Publisher: el ID del job es también el Message ID de
-// JetStream, de modo que una republicación legítima se deduplica en el broker.
-type Publisher interface {
-	PublishJob(
-		ctx context.Context,
-		jobID string,
-	) error
-}
 
 type Config struct {
 	PollInterval   time.Duration
 	PublishTimeout time.Duration
+	StorageTimeout time.Duration
 	BatchSize      int
+
+	RetryBaseDelay time.Duration
+	RetryMaxDelay  time.Duration
 }
 
 func (c Config) Validate() error {
@@ -41,13 +34,28 @@ func (c Config) Validate() error {
 	if c.PublishTimeout <= 0 {
 		return errors.New("outbox: publish timeout must be positive")
 	}
+	if c.StorageTimeout <= 0 {
+		return errors.New("outbox: storage timeout must be positive")
+	}
 	if c.BatchSize <= 0 {
 		return errors.New("outbox: batch size must be positive")
 	}
+	if c.RetryBaseDelay <= 0 {
+		return errors.New("outbox: retry base delay must be positive")
+	}
+	if c.RetryMaxDelay < c.RetryBaseDelay {
+		return errors.New(
+			"outbox: retry max delay must be >= retry base delay",
+		)
+	}
+
 	return nil
 }
 
-// Relay publica periódicamente los mensajes pendientes del Outbox.
+// Relay publica secuencialmente los mensajes pendientes del Outbox.
+//
+// No conoce Gin, gRPC ni SQLite: solo el repositorio de mensajes y el
+// publisher. Un único relay es suficiente para la carga actual.
 type Relay struct {
 	repository Repository
 	publisher  Publisher
@@ -80,37 +88,51 @@ func NewRelay(
 
 // Run publica lotes pendientes hasta que se cancele el contexto.
 //
-// Un fallo de almacenamiento se registra y se reintenta en el siguiente tick;
-// no detiene el coordinador. La cancelación del contexto termina normalmente.
+// Procesa un lote inmediatamente al arrancar, sin esperar el primer tick, para
+// recuperar publicaciones pendientes en cuanto el coordinador vuelve a estar
+// disponible.
 func (r *Relay) Run(ctx context.Context) error {
 	ticker := time.NewTicker(r.config.PollInterval)
 	defer ticker.Stop()
 
 	for {
+		if ctx.Err() != nil {
+			return nil
+		}
+
+		if err := r.processBatch(ctx); err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+
+			log.Printf("outbox relay: %v", err)
+		}
+
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			if err := r.publishBatch(ctx); err != nil {
-				if ctx.Err() != nil {
-					return nil
-				}
-
-				log.Printf("outbox relay: %v", err)
-			}
 		}
 	}
 }
 
-// publishBatch consulta y publica hasta BatchSize mensajes.
+// processBatch recupera los mensajes elegibles y los publica secuencialmente.
 //
-// No mantiene ninguna transacción SQLite abierta mientras publica: primero
-// cierra las filas y después ejecuta una operación SQL breve por mensaje.
-func (r *Relay) publishBatch(ctx context.Context) error {
-	messages, err := r.repository.ListPending(
+// La lista se materializa en memoria y las filas se cierran antes de cualquier
+// operación de red: nunca se publica dentro de una transacción SQLite.
+func (r *Relay) processBatch(ctx context.Context) error {
+	queryCtx, cancel := context.WithTimeout(
 		ctx,
+		r.config.StorageTimeout,
+	)
+
+	messages, err := r.repository.ListPending(
+		queryCtx,
 		r.config.BatchSize,
 	)
+
+	cancel()
+
 	if err != nil {
 		return fmt.Errorf("list pending messages: %w", err)
 	}
@@ -120,13 +142,32 @@ func (r *Relay) publishBatch(ctx context.Context) error {
 			return nil
 		}
 
-		r.publish(ctx, message)
+		if err := r.processMessage(ctx, message); err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+
+			log.Printf(
+				"outbox relay: event=%s job_id=%s: %v",
+				message.ID,
+				message.JobID,
+				err,
+			)
+		}
 	}
 
 	return nil
 }
 
-func (r *Relay) publish(ctx context.Context, message Message) {
+// processMessage publica un mensaje y persiste el resultado.
+//
+// Un fallo de publicación se registra con el próximo reintento; no aborta el
+// resto del lote. Los errores de persistencia se devuelven para que el lote los
+// registre.
+func (r *Relay) processMessage(
+	ctx context.Context,
+	message Message,
+) error {
 	publishCtx, cancel := context.WithTimeout(
 		ctx,
 		r.config.PublishTimeout,
@@ -137,14 +178,20 @@ func (r *Relay) publish(ctx context.Context, message Message) {
 	cancel()
 
 	if err == nil {
-		if err := r.repository.MarkPublished(ctx, message.ID); err != nil {
-			log.Printf(
-				"outbox relay: mark published event=%s job_id=%s: %v",
-				message.ID,
-				message.JobID,
-				err,
-			)
-			return
+		storeCtx, cancelStore := context.WithTimeout(
+			ctx,
+			r.config.StorageTimeout,
+		)
+
+		markErr := r.repository.MarkPublished(
+			storeCtx,
+			message.ID,
+		)
+
+		cancelStore()
+
+		if markErr != nil {
+			return fmt.Errorf("mark published: %w", markErr)
 		}
 
 		log.Printf(
@@ -152,28 +199,37 @@ func (r *Relay) publish(ctx context.Context, message Message) {
 			message.ID,
 			message.JobID,
 		)
-		return
+
+		return nil
 	}
 
 	if ctx.Err() != nil {
 		// Apagado del coordinador: no se registra un fallo artificial.
-		return
+		return nil
 	}
 
-	nextAttemptAt := r.now().Add(backoffDelay(message.Attempts))
+	nextAttemptAt := r.now().Add(retryDelay(
+		message.Attempts,
+		r.config.RetryBaseDelay,
+		r.config.RetryMaxDelay,
+	))
 
-	if err := r.repository.RecordFailure(
+	storeCtx, cancelStore := context.WithTimeout(
 		ctx,
+		r.config.StorageTimeout,
+	)
+
+	recordErr := r.repository.RecordFailure(
+		storeCtx,
 		message.ID,
 		err.Error(),
 		nextAttemptAt,
-	); err != nil {
-		log.Printf(
-			"outbox relay: record failure event=%s job_id=%s: %v",
-			message.ID,
-			message.JobID,
-			err,
-		)
+	)
+
+	cancelStore()
+
+	if recordErr != nil {
+		return fmt.Errorf("record failure: %w", recordErr)
 	}
 
 	log.Printf(
@@ -184,26 +240,6 @@ func (r *Relay) publish(ctx context.Context, message Message) {
 		nextAttemptAt.UTC().Format(time.RFC3339),
 		err,
 	)
-}
 
-// backoffDelay aplica 2s, 4s, 8s... con un máximo de 60s.
-//
-// attempts es el número de fallos ya persistidos antes de este: el primer
-// fallo (0) programa 2s.
-func backoffDelay(attempts uint64) time.Duration {
-	delay := initialBackoff
-
-	for i := uint64(0); i < attempts; i++ {
-		if delay >= maxBackoff {
-			return maxBackoff
-		}
-
-		delay *= 2
-	}
-
-	if delay > maxBackoff {
-		return maxBackoff
-	}
-
-	return delay
+	return nil
 }

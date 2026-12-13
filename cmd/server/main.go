@@ -277,7 +277,10 @@ func run() error {
 		outbox.Config{
 			PollInterval:   outbox.DefaultPollInterval,
 			PublishTimeout: outbox.DefaultPublishTimeout,
+			StorageTimeout: outbox.DefaultStorageTimeout,
 			BatchSize:      outbox.DefaultBatchSize,
+			RetryBaseDelay: outbox.DefaultRetryBaseDelay,
+			RetryMaxDelay:  outbox.DefaultRetryMaxDelay,
 		},
 	)
 	if err != nil {

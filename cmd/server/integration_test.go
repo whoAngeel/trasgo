@@ -441,7 +441,10 @@ func TestIntegrationOutboxRelayPublishesCreatedJob(t *testing.T) {
 		outbox.Config{
 			PollInterval:   time.Millisecond,
 			PublishTimeout: time.Second,
+			StorageTimeout: time.Second,
 			BatchSize:      10,
+			RetryBaseDelay: 2 * time.Second,
+			RetryMaxDelay:  60 * time.Second,
 		},
 	)
 	if err != nil {

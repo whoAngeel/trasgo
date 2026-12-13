@@ -112,7 +112,10 @@ func testConfig() Config {
 	return Config{
 		PollInterval:   time.Millisecond,
 		PublishTimeout: time.Second,
+		StorageTimeout: time.Second,
 		BatchSize:      10,
+		RetryBaseDelay: 2 * time.Second,
+		RetryMaxDelay:  60 * time.Second,
 	}
 }
 
@@ -141,8 +144,8 @@ func TestRelayPublishSuccess(t *testing.T) {
 	publisher := &fakePublisher{}
 	relay := newTestRelay(t, repository, publisher, testConfig())
 
-	if err := relay.publishBatch(context.Background()); err != nil {
-		t.Fatalf("publishBatch() error = %v", err)
+	if err := relay.processBatch(context.Background()); err != nil {
+		t.Fatalf("processBatch() error = %v", err)
 	}
 
 	if len(publisher.ids) != 1 || publisher.ids[0] != "job-1" {
@@ -175,8 +178,8 @@ func TestRelayPublishFailure(t *testing.T) {
 	fixed := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	relay.now = func() time.Time { return fixed }
 
-	if err := relay.publishBatch(context.Background()); err != nil {
-		t.Fatalf("publishBatch() error = %v", err)
+	if err := relay.processBatch(context.Background()); err != nil {
+		t.Fatalf("processBatch() error = %v", err)
 	}
 
 	repository.mu.Lock()
@@ -218,8 +221,8 @@ func TestRelayMarkPublishedFailure(t *testing.T) {
 	publisher := &fakePublisher{}
 	relay := newTestRelay(t, repository, publisher, testConfig())
 
-	if err := relay.publishBatch(context.Background()); err != nil {
-		t.Fatalf("publishBatch() error = %v", err)
+	if err := relay.processBatch(context.Background()); err != nil {
+		t.Fatalf("processBatch() error = %v", err)
 	}
 
 	// La publicación ocurrió, pero la confirmación no se persistió.
@@ -241,8 +244,8 @@ func TestRelayMarkPublishedFailure(t *testing.T) {
 
 	// El mensaje sigue pendiente: el siguiente lote lo republica de forma
 	// segura (JetStream deduplica por Message ID en producción).
-	if err := relay.publishBatch(context.Background()); err != nil {
-		t.Fatalf("publishBatch() segundo error = %v", err)
+	if err := relay.processBatch(context.Background()); err != nil {
+		t.Fatalf("processBatch() segundo error = %v", err)
 	}
 	if len(publisher.ids) != 2 || publisher.ids[1] != "job-1" {
 		t.Fatalf("publicados = %v, want republicación de job-1", publisher.ids)
@@ -252,8 +255,8 @@ func TestRelayMarkPublishedFailure(t *testing.T) {
 	repository.markPublishedErr = nil
 	repository.mu.Unlock()
 
-	if err := relay.publishBatch(context.Background()); err != nil {
-		t.Fatalf("publishBatch() tercero error = %v", err)
+	if err := relay.processBatch(context.Background()); err != nil {
+		t.Fatalf("processBatch() tercero error = %v", err)
 	}
 
 	repository.mu.Lock()
@@ -279,8 +282,8 @@ func TestRelayUsesPersistedAttemptsForBackoff(t *testing.T) {
 	fixed := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	relay.now = func() time.Time { return fixed }
 
-	if err := relay.publishBatch(context.Background()); err != nil {
-		t.Fatalf("publishBatch() error = %v", err)
+	if err := relay.processBatch(context.Background()); err != nil {
+		t.Fatalf("processBatch() error = %v", err)
 	}
 
 	repository.mu.Lock()
@@ -298,35 +301,6 @@ func TestRelayUsesPersistedAttemptsForBackoff(t *testing.T) {
 			repository.failures[0].nextAttemptAt,
 			wantNext,
 		)
-	}
-}
-
-func TestBackoffDelay(t *testing.T) {
-	tests := []struct {
-		attempts uint64
-		want     time.Duration
-	}{
-		{0, 2 * time.Second},
-		{1, 4 * time.Second},
-		{2, 8 * time.Second},
-		{3, 16 * time.Second},
-		{4, 32 * time.Second},
-		{5, 60 * time.Second},
-		{6, 60 * time.Second},
-		{100, 60 * time.Second},
-		{^uint64(0), 60 * time.Second},
-	}
-
-	for _, tt := range tests {
-		got := backoffDelay(tt.attempts)
-		if got != tt.want {
-			t.Errorf(
-				"backoffDelay(%d) = %v, want %v",
-				tt.attempts,
-				got,
-				tt.want,
-			)
-		}
 	}
 }
 
@@ -418,13 +392,22 @@ func TestNewRelayRejectsInvalidConfiguration(t *testing.T) {
 		t.Fatal("NewRelay(nil publisher) error = nil, want error")
 	}
 
-	invalid := []Config{
-		{PollInterval: 0, PublishTimeout: time.Second, BatchSize: 1},
-		{PollInterval: time.Second, PublishTimeout: 0, BatchSize: 1},
-		{PollInterval: time.Second, PublishTimeout: time.Second, BatchSize: 0},
+	invalid := []func(Config) Config{
+		func(c Config) Config { c.PollInterval = 0; return c },
+		func(c Config) Config { c.PublishTimeout = 0; return c },
+		func(c Config) Config { c.StorageTimeout = 0; return c },
+		func(c Config) Config { c.BatchSize = 0; return c },
+		func(c Config) Config { c.RetryBaseDelay = 0; return c },
+		func(c Config) Config { c.RetryMaxDelay = 0; return c },
+		func(c Config) Config {
+			c.RetryMaxDelay = c.RetryBaseDelay - time.Second
+			return c
+		},
 	}
 
-	for _, config := range invalid {
+	for _, mutate := range invalid {
+		config := mutate(valid)
+
 		if _, err := NewRelay(
 			newFakeRepository(),
 			&fakePublisher{},
