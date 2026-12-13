@@ -9,7 +9,7 @@ import (
 	"github.com/whoAngeel/worker/internal/job"
 )
 
-func TestReapExpiredToPending(t *testing.T) {
+func TestReapExpiredLease(t *testing.T) {
 	now := time.UnixMilli(1_000).UTC()
 	store, _ := newLeaseTestStore(t, now)
 	ctx := context.Background()
@@ -70,7 +70,7 @@ func TestReapExpiredToPending(t *testing.T) {
 	}
 }
 
-func TestReapExhaustedToFailed(t *testing.T) {
+func TestReapMaxAttempts(t *testing.T) {
 	now := time.UnixMilli(1_000).UTC()
 	store, _ := newLeaseTestStore(t, now)
 	ctx := context.Background()
@@ -103,6 +103,36 @@ func TestReapExhaustedToFailed(t *testing.T) {
 	}
 	if got.LeaseToken != "" || !got.LeaseExpiresAt.IsZero() {
 		t.Errorf("lease no limpiado: %+v", got)
+	}
+	if got.Completion != (job.CompletionReceipt{}) {
+		t.Errorf(
+			"Completion = %+v, want vacío (el reaper no genera recibo)",
+			got.Completion,
+		)
+	}
+}
+
+// TestReapDoesNotCreateReceipt valida que un job marcado failed por el reaper
+// no tiene recibo y que un worker obsoleto recibe un conflicto, no una
+// confirmación idempotente.
+func TestReapDoesNotCreateReceipt(t *testing.T) {
+	now := time.UnixMilli(1_000).UTC()
+	store, _ := newLeaseTestStore(t, now)
+	ctx := context.Background()
+
+	j, ref := mustRunningJob(t, store, ctx)
+
+	reapAt := now.Add(31 * time.Second)
+	store.now = func() time.Time { return reapAt }
+
+	if _, err := store.ReapExpiredLeases(ctx, 1); err != nil {
+		t.Fatalf("ReapExpiredLeases() error = %v", err)
+	}
+
+	// Intentar completar el trabajo no es una repetición válida.
+	_, err := store.CompleteWithLease(ctx, j.ID, ref, "result")
+	if !errors.Is(err, job.ErrCompletionConflict) {
+		t.Fatalf("error = %v, want ErrCompletionConflict", err)
 	}
 }
 
@@ -144,9 +174,9 @@ func TestReapZeroMaxAttempts(t *testing.T) {
 	}
 }
 
-// TestStaleAttemptCannotFinalizeAfterReacquire valida el fencing: el attempt
+// TestStaleWorkerCannotCompleteReacquiredJob valida el fencing: el attempt
 // anterior no puede modificar el resultado del attempt vigente.
-func TestStaleAttemptCannotFinalizeAfterReacquire(t *testing.T) {
+func TestStaleWorkerCannotCompleteReacquiredJob(t *testing.T) {
 	now := time.UnixMilli(1_000).UTC()
 	store, _ := newLeaseTestStore(t, now)
 	ctx := context.Background()

@@ -91,7 +91,7 @@ func TestUpdateProgressSameValueDoesNotWrite(t *testing.T) {
 	}
 }
 
-func TestUpdateProgressRejectsRegression(t *testing.T) {
+func TestProgressCannotDecrease(t *testing.T) {
 	now := time.UnixMilli(1_000).UTC()
 	store, _ := newLeaseTestStore(t, now)
 	ctx := context.Background()

@@ -69,49 +69,64 @@ func (s *JobStore) CompleteWithLease(
 	ref job.LeaseRef,
 	result string,
 ) (job.Job, error) {
-	return s.finish(
+	return s.finalizeWithLease(
 		ctx,
 		jobID,
 		ref,
-		result,
 		job.StateCompleted,
-		writeOpComplete,
-		completeSQL,
+		result,
 	)
 }
 
 // FailWithLease registra el resultado fallido de un job en ejecución.
+//
+// No modifica el progreso: se conserva el último valor registrado antes del
+// fallo.
 func (s *JobStore) FailWithLease(
 	ctx context.Context,
 	jobID string,
 	ref job.LeaseRef,
 	reason string,
 ) (job.Job, error) {
-	return s.finish(
+	return s.finalizeWithLease(
 		ctx,
 		jobID,
 		ref,
-		reason,
 		job.StateFailed,
-		writeOpFail,
-		failSQL,
+		reason,
 	)
 }
 
-// finish comparte la finalización de CompleteWithLease y FailWithLease.
+// finalizeWithLease centraliza CompleteWithLease y FailWithLease: transacción,
+// digest, validación del recibo (si terminal), validación del lease, escritura
+// y commit.
 //
-// Orden: digest, transacción, consulta, recibo (si terminal), lease, estado,
-// persistencia y commit. En un job ya terminal se valida el recibo y no el
-// lease activo, que ya fue eliminado.
-func (s *JobStore) finish(
+// Mantiene dos consultas SQL explícitas y elige una según el outcome; no
+// construye una consulta genérica para cualquier transición.
+func (s *JobStore) finalizeWithLease(
 	ctx context.Context,
 	jobID string,
 	ref job.LeaseRef,
-	payload string,
 	outcome job.State,
-	op writeOp,
-	updateSQL string,
+	payload string,
 ) (job.Job, error) {
+	var (
+		updateSQL string
+		op        writeOp
+	)
+
+	switch outcome {
+	case job.StateCompleted:
+		updateSQL, op = completeSQL, writeOpComplete
+	case job.StateFailed:
+		updateSQL, op = failSQL, writeOpFail
+	default:
+		return job.Job{}, fmt.Errorf(
+			"unsupported finalization outcome %q",
+			outcome,
+		)
+	}
+
 	digest := job.PayloadDigest(payload)
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -127,6 +142,7 @@ func (s *JobStore) finish(
 		return job.Job{}, err
 	}
 
+	// Un job terminal se resuelve por su recibo: el lease activo ya no existe.
 	if j.State.IsTerminal() {
 		if err := job.ValidateCompletionReceipt(
 			j, ref, outcome, digest,
@@ -134,7 +150,6 @@ func (s *JobStore) finish(
 			return job.Job{}, err
 		}
 
-		// Repetición idempotente: no se escribe nada.
 		return j, nil
 	}
 
