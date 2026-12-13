@@ -1,0 +1,43 @@
+# worker-runtime (Python)
+
+Inference runtime launched by the Go worker. Managed with [uv](https://docs.astral.sh/uv/);
+Python is pinned to 3.12 (`requires-python = ">=3.12,<3.13"`).
+
+```sh
+uv sync                                   # create .venv from uv.lock
+uv run python -m worker_runtime           # resolved device and backend as JSON
+uv run python -m worker_runtime.smoke     # matmul smoke test on the resolved device
+uv run pytest -q                          # unit tests; hardware tests skip without an accelerator
+uv run pytest -q -m hardware              # only tests on a real accelerator
+```
+
+## Device selection
+
+`WORKER_DEVICE` selects the logical device: `auto` (default), `cuda`, `mps` or `cpu`.
+`auto` prefers `cuda`, then `mps`, then `cpu`. An explicitly requested device that is
+not available fails; it never falls back to CPU.
+
+The backend is reported separately from the device: a `cuda` device is backed by NVIDIA
+CUDA (`torch.version.cuda`) or AMD ROCm (`torch.version.hip`), since PyTorch exposes both
+through `torch.cuda`.
+
+## Smoke test output
+
+stdout carries one JSON object; logs go to stderr. Exit codes: `0` valid, `1` device
+cannot be resolved, `2` validation failed (result not on the requested device, or not
+matching the CPU reference). Memory figures come from the PyTorch allocator and are
+`null` where the backend has no API (all on CPU; peaks on MPS). `allocated_after_release_bytes`
+reaching 0 does not prove the process freed all device memory: the CUDA context and
+allocator cache stay mapped until the process exits.
+
+## Tested platforms
+
+| Platform | Backend | torch | Status |
+|---|---|---|---|
+| Omarchy Linux, RTX 4070 12 GB, driver 620.73.04 | CUDA 13.2 (`cu132` wheel) | 2.15.0 | device resolution verified; smoke test pending |
+| Debian 13 VM, no GPU | CPU | 2.15.0+cpu (test-only) | unit tests and CPU smoke test verified |
+| Windows | — | — | not tested; PyPI torch is CPU-only there |
+| macOS (MPS) | — | — | not tested |
+| ROCm | — | — | not tested |
+
+No platform-specific package indexes are configured yet: `uv.lock` resolves torch from PyPI.

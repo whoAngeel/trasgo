@@ -3,6 +3,7 @@ import pytest
 from worker_runtime.device import (
     ENV_VAR,
     DeviceUnavailableError,
+    identify_backend,
     resolve_device,
 )
 
@@ -55,3 +56,21 @@ def test_explicit_unavailable_device_fails(device):
 def test_unsupported_device_fails():
     with pytest.raises(ValueError, match="unsupported device 'rocm'"):
         resolve_device("rocm", probes=probes())
+
+
+@pytest.mark.parametrize(
+    ("device", "cuda_version", "hip_version", "expected"),
+    [
+        ("cuda", "13.2", None, "cuda"),
+        ("cuda", None, "6.4.0", "rocm"),
+        ("mps", None, None, "mps"),
+        ("cpu", "13.2", None, "cpu"),
+    ],
+)
+def test_identify_backend(device, cuda_version, hip_version, expected):
+    assert identify_backend(device, cuda_version=cuda_version, hip_version=hip_version) == expected
+
+
+def test_identify_backend_rejects_cuda_without_runtime():
+    with pytest.raises(RuntimeError, match="without CUDA or HIP"):
+        identify_backend("cuda", cuda_version=None, hip_version=None)
