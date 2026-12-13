@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -14,9 +15,9 @@ import (
 	"github.com/whoAngeel/worker/internal/outbox"
 )
 
-// TestCreateJobWritesOutboxEvent valida que crear un job registra su intención
-// de publicación en la misma base de datos.
-func TestCreateJobWritesOutboxEvent(t *testing.T) {
+// TestCreateJobWithOutbox valida que crear un job registra su intención de
+// publicación en la misma base de datos.
+func TestCreateJobWithOutbox(t *testing.T) {
 	store, db := newJobStoreTest(t)
 	ctx := context.Background()
 
@@ -102,9 +103,9 @@ func TestCreateJobWritesOutboxEvent(t *testing.T) {
 	}
 }
 
-// TestCreateJobRollsBackWhenOutboxInsertFails valida la atomicidad: si el
-// evento no puede persistirse, el job tampoco.
-func TestCreateJobRollsBackWhenOutboxInsertFails(t *testing.T) {
+// TestCreateJobRollbackOnOutboxFailure valida la atomicidad: si el evento no
+// puede persistirse, el job tampoco.
+func TestCreateJobRollbackOnOutboxFailure(t *testing.T) {
 	store, db := newJobStoreTest(t)
 	ctx := context.Background()
 
@@ -204,7 +205,7 @@ func readOutboxRow(t *testing.T, db *sql.DB, id string) outboxRowState {
 	return state
 }
 
-func TestOutboxListPending(t *testing.T) {
+func TestListPendingOutbox(t *testing.T) {
 	store, db := newJobStoreTest(t)
 	ctx := context.Background()
 
@@ -297,7 +298,7 @@ func TestOutboxListPending(t *testing.T) {
 	}
 }
 
-func TestOutboxMarkPublishedIdempotent(t *testing.T) {
+func TestMarkPublished(t *testing.T) {
 	store, db := newJobStoreTest(t)
 	ctx := context.Background()
 
@@ -354,7 +355,7 @@ func TestOutboxMarkPublishedIdempotent(t *testing.T) {
 	}
 }
 
-func TestOutboxRecordFailure(t *testing.T) {
+func TestRecordFailure(t *testing.T) {
 	store, db := newJobStoreTest(t)
 	ctx := context.Background()
 
@@ -433,5 +434,90 @@ func TestOutboxRecordFailure(t *testing.T) {
 		next1,
 	); !errors.Is(err, outbox.ErrNotFound) {
 		t.Fatalf("RecordFailure(missing) error = %v, want ErrNotFound", err)
+	}
+}
+
+// TestOutboxPersistenceAfterReopen valida que el evento y su backoff sobreviven
+// al cierre y la reapertura de SQLite.
+func TestOutboxPersistenceAfterReopen(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "outbox.db")
+
+	db1, err := Open(ctx, path)
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	t.Cleanup(func() { _ = db1.Close() })
+
+	if err := Migrate(ctx, db1); err != nil {
+		_ = db1.Close()
+		t.Fatalf("Migrate() error = %v", err)
+	}
+
+	store1 := NewJobStore(db1)
+
+	base := time.Date(2026, 7, 4, 0, 0, 0, 0, time.UTC)
+	store1.now = func() time.Time { return base }
+
+	j := newPendingJob(t, 1_000)
+	if err := store1.Create(ctx, j); err != nil {
+		_ = db1.Close()
+		t.Fatalf("Create() error = %v", err)
+	}
+
+	eventID := outboxEventID(t, db1, j.ID)
+
+	outbox1 := NewOutboxStore(db1)
+	next := base.Add(time.Minute)
+
+	if err := outbox1.RecordFailure(ctx, eventID, "boom", next); err != nil {
+		_ = db1.Close()
+		t.Fatalf("RecordFailure() error = %v", err)
+	}
+
+	if err := db1.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+
+	db2, err := Open(ctx, path)
+	if err != nil {
+		t.Fatalf("Open() tras reapertura error = %v", err)
+	}
+	t.Cleanup(func() { _ = db2.Close() })
+
+	if err := Migrate(ctx, db2); err != nil {
+		t.Fatalf("Migrate() tras reapertura error = %v", err)
+	}
+
+	outbox2 := NewOutboxStore(db2)
+	outbox2.now = func() time.Time { return next.Add(time.Second) }
+
+	pending, err := outbox2.ListPending(ctx, 10)
+	if err != nil {
+		t.Fatalf("ListPending() error = %v", err)
+	}
+	if len(pending) != 1 {
+		t.Fatalf("len(pending) = %d, want 1", len(pending))
+	}
+
+	got := pending[0]
+
+	if got.ID != eventID {
+		t.Errorf("ID = %q, want %q", got.ID, eventID)
+	}
+	if got.JobID != j.ID {
+		t.Errorf("JobID = %q, want %q", got.JobID, j.ID)
+	}
+	if got.Attempts != 1 {
+		t.Errorf("Attempts = %d, want 1", got.Attempts)
+	}
+	if got.LastError != "boom" {
+		t.Errorf("LastError = %q, want %q", got.LastError, "boom")
+	}
+	if !got.NextAttemptAt.Equal(next) {
+		t.Errorf("NextAttemptAt = %v, want %v", got.NextAttemptAt, next)
+	}
+	if !got.PublishedAt.IsZero() {
+		t.Errorf("PublishedAt = %v, want zero", got.PublishedAt)
 	}
 }

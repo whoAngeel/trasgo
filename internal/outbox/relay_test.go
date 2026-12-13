@@ -132,7 +132,7 @@ func newTestRelay(
 	return relay
 }
 
-func TestRelayPublishesPendingMessage(t *testing.T) {
+func TestRelayPublishSuccess(t *testing.T) {
 	repository := newFakeRepository()
 	repository.messages = []Message{
 		{ID: "event-1", JobID: "job-1", EventType: EventJobCreated},
@@ -163,7 +163,7 @@ func TestRelayPublishesPendingMessage(t *testing.T) {
 	}
 }
 
-func TestRelayRecordsFailureWithBackoff(t *testing.T) {
+func TestRelayPublishFailure(t *testing.T) {
 	repository := newFakeRepository()
 	repository.messages = []Message{
 		{ID: "event-1", JobID: "job-1", Attempts: 0},
@@ -204,6 +204,65 @@ func TestRelayRecordsFailureWithBackoff(t *testing.T) {
 			"next_attempt_at = %v, want %v",
 			failure.nextAttemptAt,
 			wantNext,
+		)
+	}
+}
+
+func TestRelayMarkPublishedFailure(t *testing.T) {
+	repository := newFakeRepository()
+	repository.messages = []Message{
+		{ID: "event-1", JobID: "job-1", EventType: EventJobCreated},
+	}
+	repository.markPublishedErr = errors.New("db down")
+
+	publisher := &fakePublisher{}
+	relay := newTestRelay(t, repository, publisher, testConfig())
+
+	if err := relay.publishBatch(context.Background()); err != nil {
+		t.Fatalf("publishBatch() error = %v", err)
+	}
+
+	// La publicación ocurrió, pero la confirmación no se persistió.
+	if len(publisher.ids) != 1 || publisher.ids[0] != "job-1" {
+		t.Fatalf("publicados = %v, want [job-1]", publisher.ids)
+	}
+
+	repository.mu.Lock()
+	published := len(repository.published)
+	failures := len(repository.failures)
+	repository.mu.Unlock()
+
+	if published != 0 {
+		t.Errorf("MarkPublished = %d, want 0 (falló la confirmación)", published)
+	}
+	if failures != 0 {
+		t.Errorf("fallos = %d, want 0 (la publicación fue exitosa)", failures)
+	}
+
+	// El mensaje sigue pendiente: el siguiente lote lo republica de forma
+	// segura (JetStream deduplica por Message ID en producción).
+	if err := relay.publishBatch(context.Background()); err != nil {
+		t.Fatalf("publishBatch() segundo error = %v", err)
+	}
+	if len(publisher.ids) != 2 || publisher.ids[1] != "job-1" {
+		t.Fatalf("publicados = %v, want republicación de job-1", publisher.ids)
+	}
+
+	repository.mu.Lock()
+	repository.markPublishedErr = nil
+	repository.mu.Unlock()
+
+	if err := relay.publishBatch(context.Background()); err != nil {
+		t.Fatalf("publishBatch() tercero error = %v", err)
+	}
+
+	repository.mu.Lock()
+	defer repository.mu.Unlock()
+
+	if len(repository.published) != 1 || repository.published[0] != "event-1" {
+		t.Fatalf(
+			"MarkPublished = %v, want [event-1]",
+			repository.published,
 		)
 	}
 }
@@ -271,7 +330,7 @@ func TestBackoffDelay(t *testing.T) {
 	}
 }
 
-func TestRelayRunStopsOnContextCancel(t *testing.T) {
+func TestRelayCancellation(t *testing.T) {
 	repository := newFakeRepository()
 	relay := newTestRelay(
 		t,

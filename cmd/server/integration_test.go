@@ -486,3 +486,51 @@ func TestIntegrationOutboxRelayPublishesCreatedJob(t *testing.T) {
 		t.Error("published_at = NULL, want confirmado")
 	}
 }
+
+// TestCreateJobWithoutBroker valida que Gin responde 202 sin depender de un
+// broker: la publicación queda pendiente en el Outbox.
+func TestCreateJobWithoutBroker(t *testing.T) {
+	repo, db := newTestStorage(t)
+	router := httpapi.New(repo, worker.NewRegistry(), 30*time.Second)
+
+	req := httptest.NewRequest(
+		http.MethodPost,
+		"/api/v1/jobs",
+		strings.NewReader(`{"type":"simulation","input":"demo"}`),
+	)
+	req.Header.Set("Content-Type", "application/json")
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf(
+			"status = %d, want %d (body=%s)",
+			rec.Code,
+			http.StatusAccepted,
+			rec.Body.String(),
+		)
+	}
+
+	var created httpapi.JobResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+
+	wantLocation := "/api/v1/jobs/" + created.ID
+	if location := rec.Header().Get("Location"); location != wantLocation {
+		t.Errorf("Location = %q, want %q", location, wantLocation)
+	}
+
+	var publishedAt sql.NullInt64
+	if err := db.QueryRowContext(
+		context.Background(),
+		"SELECT published_at FROM outbox WHERE job_id = ?",
+		created.ID,
+	).Scan(&publishedAt); err != nil {
+		t.Fatalf("SELECT published_at error = %v", err)
+	}
+	if publishedAt.Valid {
+		t.Error("published_at definido, want pendiente (sin broker)")
+	}
+}
