@@ -134,6 +134,11 @@ func writeJobError(c *gin.Context, err error) {
 			"error": err.Error(),
 		})
 
+	case errors.Is(err, job.ErrStorageUnavailable):
+		c.JSON(http.StatusServiceUnavailable, gin.H{
+			"error": "storage unavailable",
+		})
+
 	default:
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error": "internal server error",
