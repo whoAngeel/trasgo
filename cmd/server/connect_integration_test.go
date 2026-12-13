@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"net"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -15,25 +17,92 @@ import (
 	pb "github.com/whoAngeel/worker/gen/worker/v1"
 	"github.com/whoAngeel/worker/internal/grpcapi"
 	"github.com/whoAngeel/worker/internal/job"
+	"github.com/whoAngeel/worker/internal/storage/sqlite"
 	"github.com/whoAngeel/worker/internal/worker"
 )
 
+const testStorageTimeout = 10 * time.Second
+
 type testEnv struct {
 	client   pb.WorkerServiceClient
-	jobs     *job.Store
+	jobs     job.Repository
+	db       *sql.DB
 	registry *worker.Registry
 	conn     *grpc.ClientConn
 	server   *grpc.Server
 	lis      *bufconn.Listener
 }
 
+// openTestRepository abre SQLite en path, aplica migraciones y devuelve el
+// repositorio junto con la conexión (necesaria para cerrar o reabrir).
+func openTestRepository(
+	t *testing.T,
+	path string,
+) (job.Repository, *sql.DB) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(
+		context.Background(),
+		testStorageTimeout,
+	)
+	defer cancel()
+
+	db, err := sqlite.Open(ctx, path)
+	if err != nil {
+		t.Fatalf("sqlite.Open() error = %v", err)
+	}
+
+	if err := sqlite.Migrate(ctx, db); err != nil {
+		_ = db.Close()
+		t.Fatalf("sqlite.Migrate() error = %v", err)
+	}
+
+	return sqlite.NewJobStore(db), db
+}
+
+func newTestStorage(t *testing.T) (job.Repository, *sql.DB) {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "coordinator.db")
+	repo, db := openTestRepository(t, path)
+	t.Cleanup(func() { _ = db.Close() })
+
+	return repo, db
+}
+
+func newTestRepository(t *testing.T) job.Repository {
+	t.Helper()
+
+	repo, _ := newTestStorage(t)
+	return repo
+}
+
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
 
-	registry := worker.NewRegistry()
-	jobs := job.NewStore()
+	env, _ := newTestEnvWithStorage(t)
+	return env
+}
 
-	api := grpcapi.New(job.NewMemoryRepository(jobs), registry, grpcapi.Config{
+func newTestEnvWithStorage(t *testing.T) (*testEnv, *sql.DB) {
+	t.Helper()
+
+	repo, db := newTestStorage(t)
+	env := newTestEnvWithRepository(t, repo)
+	env.db = db
+
+	return env, db
+}
+
+func newTestEnvWithRepository(
+	t *testing.T,
+	jobs job.Repository,
+) *testEnv {
+	t.Helper()
+
+	registry := worker.NewRegistry()
+
+	api := grpcapi.New(jobs, registry, grpcapi.Config{
 		WorkerTTL: 30 * time.Second,
 		LeaseTTL:  30 * time.Second,
 	})
@@ -99,6 +168,16 @@ func (e *testEnv) connect(t *testing.T, ctx context.Context) pb.WorkerService_Co
 	return stream
 }
 
+func (e *testEnv) getJob(t *testing.T, id string) job.Job {
+	t.Helper()
+
+	j, err := e.jobs.Get(context.Background(), id)
+	if err != nil {
+		t.Fatalf("Get(%s) error = %v", id, err)
+	}
+	return j
+}
+
 func createPendingJob(t *testing.T, e *testEnv, typ job.Type, createdAt time.Time) job.Job {
 	t.Helper()
 
@@ -107,8 +186,9 @@ func createPendingJob(t *testing.T, e *testEnv, typ job.Type, createdAt time.Tim
 		t.Fatalf("job.New() error = %v", err)
 	}
 	j.CreatedAt = createdAt
+	j.UpdatedAt = createdAt
 
-	if err := e.jobs.Create(j); err != nil {
+	if err := e.jobs.Create(context.Background(), j); err != nil {
 		t.Fatalf("Create() error = %v", err)
 	}
 	return j
@@ -257,10 +337,7 @@ func TestConnectHeartbeatAckDoesNotDistributeJobs(t *testing.T) {
 	sendHeartbeat(t, stream, "desktop-01", pb.WorkerState_WORKER_STATE_IDLE)
 	recvAck(t, stream)
 
-	got, err := env.jobs.Get(pending.ID)
-	if err != nil {
-		t.Fatalf("Get() error = %v", err)
-	}
+	got := env.getJob(t, pending.ID)
 	if got.State != job.StatePending {
 		t.Errorf("State = %q, want %q (el stream no debe asignar)", got.State, job.StatePending)
 	}
@@ -340,10 +417,7 @@ func TestConnectProgressWithoutLeaseRejected(t *testing.T) {
 		t.Fatalf("status.Code(err) = %v, want %v (err=%v)", code, codes.InvalidArgument, err)
 	}
 
-	got, err := env.jobs.Get(created.ID)
-	if err != nil {
-		t.Fatalf("Get() error = %v", err)
-	}
+	got := env.getJob(t, created.ID)
 	if got.Progress != 0 {
 		t.Errorf("Progress = %d, want 0 (evento sin lease no debe aplicarse)", got.Progress)
 	}
@@ -375,10 +449,7 @@ func TestConnectProgressWithLeaseUpdates(t *testing.T) {
 	sendHeartbeat(t, stream, "desktop-01", pb.WorkerState_WORKER_STATE_BUSY)
 	recvAck(t, stream)
 
-	got, err := env.jobs.Get(created.ID)
-	if err != nil {
-		t.Fatalf("Get() error = %v", err)
-	}
+	got := env.getJob(t, created.ID)
 	if got.State != job.StateRunning {
 		t.Errorf("State = %q, want %q", got.State, job.StateRunning)
 	}
@@ -402,5 +473,44 @@ func TestConnectServerStopCancelsSession(t *testing.T) {
 
 	if _, err := stream.Recv(); err == nil {
 		t.Fatal("Recv() error = nil, want error al cerrarse el servidor")
+	}
+}
+
+// TestStopGRPCForcesStopWithOpenStream verifica que el apagado no espera
+// indefinidamente a un stream bidireccional abierto: agotado el plazo se
+// fuerza Stop y la sesión se cancela.
+func TestStopGRPCForcesStopWithOpenStream(t *testing.T) {
+	env := newTestEnv(t)
+	env.register(t, "desktop-01", "simulation")
+
+	stream, err := env.client.Connect(context.Background())
+	if err != nil {
+		t.Fatalf("Connect() error = %v", err)
+	}
+
+	sendHeartbeat(t, stream, "desktop-01", pb.WorkerState_WORKER_STATE_IDLE)
+	recvAck(t, stream)
+
+	ctx, cancel := context.WithTimeout(
+		context.Background(),
+		100*time.Millisecond,
+	)
+	defer cancel()
+
+	done := make(chan struct{})
+
+	go func() {
+		stopGRPC(ctx, env.server)
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stopGRPC no terminó dentro del plazo")
+	}
+
+	if _, err := stream.Recv(); err == nil {
+		t.Fatal("Recv() error = nil, want stream cancelado por Stop")
 	}
 }

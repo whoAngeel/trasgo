@@ -224,6 +224,9 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	// Los recursos se liberan cuando run() retorna, después de que serve()
+	// haya esperado a sus goroutines. Por el orden LIFO de los defer, NATS se
+	// cierra antes que la base de datos.
 	defer func() { _ = db.Close() }()
 
 	repository := sqlite.NewJobStore(db)
@@ -244,6 +247,8 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("connect nats: %w", err)
 	}
+	// Cerrar NATS antes que la base de datos: los defer se ejecutan en orden
+	// inverso al de registro.
 	defer nc.Close()
 
 	js, err := jetstream.New(nc)
