@@ -11,6 +11,22 @@ uv run pytest -q                          # unit tests; hardware tests skip with
 uv run pytest -q -m hardware              # only tests on a real accelerator
 ```
 
+## IPC protocol (v1)
+
+The Go worker (`internal/executor`, `PythonExecutor`) starts one process per task with the
+virtual environment interpreter directly (no shell, no `uv run`):
+`.venv/bin/python -m worker_runtime.runner`, working directory `runtime/python`.
+
+- stdin: one JSON request, then EOF:
+  `{"version": 1, "job_id": "...", "operation": "...", "input": "..."}`
+- stdout: exactly one JSON response, nothing else:
+  - `{"version": 1, "ok": true, "result": "..."}` with exit code 0
+  - `{"version": 1, "ok": false, "error": {"code": "...", "message": "..."}}` with exit code 1
+- stderr: logs only.
+
+Error codes: `invalid_request`, `unsupported_operation`, `operation_failed`.
+Unknown fields are rejected on both sides. Supported operations: `echo`.
+
 ## Device selection
 
 `WORKER_DEVICE` selects the logical device: `auto` (default), `cuda`, `mps` or `cpu`.
