@@ -50,3 +50,7 @@ data/
 /data/*.db
 /data/*.db-val
 /data/*.db-shm
+
+# Python runtime (uv)
+runtime/python/.venv/
+__pycache__/
