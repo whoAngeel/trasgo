@@ -47,6 +47,9 @@ func (a *API) createJob(c *gin.Context) {
 		return
 	}
 
+	// Create y PublishJob son operaciones independientes: si la publicación
+	// falla, el job ya quedó persistido como pending. El Transactional Outbox
+	// eliminará esta ventana; el 503 no revierte el Create.
 	if a.publisher != nil {
 		if err := a.publisher.PublishJob(
 			c.Request.Context(),

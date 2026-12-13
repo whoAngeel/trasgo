@@ -230,13 +230,6 @@ func run() error {
 	defer func() { _ = db.Close() }()
 
 	repository := sqlite.NewJobStore(db)
-
-	listener, err := net.Listen("tcp", "127.0.0.1:50051")
-	if err != nil {
-		return fmt.Errorf("listen gRPC: %w", err)
-	}
-
-	server := grpc.NewServer()
 	registry := worker.NewRegistry()
 
 	nc, err := nats.Connect(
@@ -265,6 +258,17 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("ensure topology: %w", err)
 	}
+
+	// Abrir el listener después de validar la topología: si NATS falla, no
+	// retenemos el puerto. El defer cubre los errores posteriores a la
+	// apertura y el cierre idempotente tras serve().
+	listener, err := net.Listen("tcp", "127.0.0.1:50051")
+	if err != nil {
+		return fmt.Errorf("listen gRPC: %w", err)
+	}
+	defer func() { _ = listener.Close() }()
+
+	server := grpc.NewServer()
 
 	router := httpapi.New(
 		repository,
