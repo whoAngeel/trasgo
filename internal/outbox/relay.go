@@ -120,6 +120,10 @@ func (r *Relay) Run(ctx context.Context) error {
 //
 // La lista se materializa en memoria y las filas se cierran antes de cualquier
 // operación de red: nunca se publica dentro de una transacción SQLite.
+//
+// Un fallo de publicación se registra dentro de processMessage y no aborta el
+// lote. Un fallo de almacenamiento sí se propaga: seguir publicando sin poder
+// confirmar resultados agravaría el problema.
 func (r *Relay) processBatch(ctx context.Context) error {
 	queryCtx, cancel := context.WithTimeout(
 		ctx,
@@ -147,8 +151,8 @@ func (r *Relay) processBatch(ctx context.Context) error {
 				return nil
 			}
 
-			log.Printf(
-				"outbox relay: event=%s job_id=%s: %v",
+			return fmt.Errorf(
+				"process event %s job %s: %w",
 				message.ID,
 				message.JobID,
 				err,
@@ -164,9 +168,9 @@ func (r *Relay) processBatch(ctx context.Context) error {
 // Solo se soporta EventJobCreated. Un tipo desconocido no se publica: se
 // registra el fallo con backoff para no consultarlo continuamente.
 //
-// Un fallo de publicación se registra con el próximo reintento; no aborta el
-// resto del lote. Los errores de persistencia se devuelven para que el lote los
-// registre.
+// Un fallo de publicación se registra con el próximo reintento y devuelve nil:
+// no aborta el resto del lote. Los errores de persistencia se devuelven para
+// que processBatch los propague.
 func (r *Relay) processMessage(
 	ctx context.Context,
 	message Message,

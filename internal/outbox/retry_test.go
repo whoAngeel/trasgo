@@ -69,3 +69,44 @@ func TestRetryDelayRespectsConfiguredBounds(t *testing.T) {
 		}
 	}
 }
+
+// TestRetryDelayOverflow valida que un contador enorme no desborda al duplicar
+// time.Duration.
+func TestRetryDelayOverflow(t *testing.T) {
+	const base = time.Second
+	const max = 60 * time.Second
+
+	if got := retryDelay(^uint64(0), base, max); got != max {
+		t.Fatalf("retryDelay(MaxUint64) = %v, want %v", got, max)
+	}
+
+	maxDuration := time.Duration(1<<63 - 1)
+
+	if got := retryDelay(
+		^uint64(0),
+		maxDuration/2,
+		maxDuration,
+	); got != maxDuration {
+		t.Fatalf(
+			"retryDelay(MaxUint64, %v, %v) = %v, want %v",
+			maxDuration/2,
+			maxDuration,
+			got,
+			maxDuration,
+		)
+	}
+
+	if got := retryDelay(
+		1,
+		maxDuration/2+1,
+		maxDuration,
+	); got != maxDuration {
+		t.Fatalf(
+			"retryDelay(1, %v, %v) = %v, want %v",
+			maxDuration/2+1,
+			maxDuration,
+			got,
+			maxDuration,
+		)
+	}
+}
