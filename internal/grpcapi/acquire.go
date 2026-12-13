@@ -42,7 +42,7 @@ func (s *Server) AcquireJob(
 		)
 	}
 
-	stored, err := s.jobs.Get(jobID)
+	stored, err := s.jobs.Get(ctx, jobID)
 	if err != nil {
 		return nil, toStatusError(err)
 	}
@@ -75,6 +75,7 @@ func (s *Server) AcquireJob(
 	}
 
 	acquired, err := s.jobs.AcquireWithLease(
+		ctx,
 		jobID,
 		workerID,
 		requestID,

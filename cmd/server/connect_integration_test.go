@@ -33,7 +33,7 @@ func newTestEnv(t *testing.T) *testEnv {
 	registry := worker.NewRegistry()
 	jobs := job.NewStore()
 
-	api := grpcapi.New(jobs, registry, grpcapi.Config{
+	api := grpcapi.New(job.NewMemoryRepository(jobs), registry, grpcapi.Config{
 		WorkerTTL: 30 * time.Second,
 		LeaseTTL:  30 * time.Second,
 	})
@@ -43,7 +43,6 @@ func newTestEnv(t *testing.T) *testEnv {
 	pb.RegisterWorkerServiceServer(srv, &workerServer{
 		Server:   api,
 		registry: registry,
-		jobs:     jobs,
 	})
 
 	go func() { _ = srv.Serve(lis) }()

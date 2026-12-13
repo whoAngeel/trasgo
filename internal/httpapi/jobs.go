@@ -42,7 +42,7 @@ func (a *API) createJob(c *gin.Context) {
 		return
 	}
 
-	if err := a.jobs.Create(j); err != nil {
+	if err := a.jobs.Create(c.Request.Context(), j); err != nil {
 		writeJobError(c, err)
 		return
 	}
@@ -74,7 +74,7 @@ func (a *API) createJob(c *gin.Context) {
 func (a *API) getJob(c *gin.Context) {
 	id := c.Param("id")
 
-	j, err := a.jobs.Get(id)
+	j, err := a.jobs.Get(c.Request.Context(), id)
 	if err != nil {
 		writeJobError(c, err)
 		return
@@ -83,7 +83,11 @@ func (a *API) getJob(c *gin.Context) {
 	c.JSON(http.StatusOK, toJobResponse(j))
 }
 func (a *API) listJobs(c *gin.Context) {
-	jobs := a.jobs.List()
+	linkedJobs, err := a.jobs.List(c.Request.Context())
+	if err != nil {
+		writeJobError(c, err)
+		return
+	}
 
 	stateParam := c.Query("state")
 	if stateParam != "" {
@@ -95,17 +99,17 @@ func (a *API) listJobs(c *gin.Context) {
 			return
 		}
 
-		filtered := make([]job.Job, 0, len(jobs))
-		for _, j := range jobs {
+		filtered := make([]job.Job, 0, len(linkedJobs))
+		for _, j := range linkedJobs {
 			if j.State == state {
 				filtered = append(filtered, j)
 			}
 		}
-		jobs = filtered
+		linkedJobs = filtered
 	}
 
-	response := make([]JobResponse, 0, len(jobs))
-	for _, j := range jobs {
+	response := make([]JobResponse, 0, len(linkedJobs))
+	for _, j := range linkedJobs {
 		response = append(response, toJobResponse(j))
 	}
 

@@ -22,7 +22,7 @@ func newTestRouter(t *testing.T) (*gin.Engine, *job.Store, *worker.Registry) {
 	store := job.NewStore()
 	registry := worker.NewRegistry()
 
-	return New(store, registry, 30*time.Second), store, registry
+	return New(job.NewMemoryRepository(store), registry, 30*time.Second), store, registry
 }
 
 func doRequest(
@@ -283,7 +283,7 @@ func TestGetOfflineWorker(t *testing.T) {
 	})
 
 	// TTL cero fuerza a cualquier worker a reportarse como offline.
-	router := New(job.NewStore(), registry, 0)
+	router := New(job.NewMemoryRepository(job.NewStore()), registry, 0)
 
 	rec := doRequest(router, http.MethodGet, "/api/v1/workers/desktop-01", "")
 	if rec.Code != http.StatusOK {

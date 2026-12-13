@@ -1,6 +1,7 @@
 package grpcapi
 
 import (
+	"context"
 	"errors"
 	"io"
 	"log"
@@ -14,6 +15,10 @@ import (
 	"github.com/whoAngeel/worker/internal/job"
 	"github.com/whoAngeel/worker/internal/worker"
 )
+
+// progressStoreTimeout acota cada operación de almacenamiento del stream para
+// que una consulta bloqueada no detenga los mensajes posteriores.
+const progressStoreTimeout = 2 * time.Second
 
 func (s *Server) Connect(stream pb.WorkerService_ConnectServer) error {
 	log.Println("Worker stream opened")
@@ -60,6 +65,7 @@ func (s *Server) Connect(stream pb.WorkerService_ConnectServer) error {
 
 		case *pb.WorkerMessage_JobProgress:
 			if err := s.handleStreamProgress(
+				stream.Context(),
 				workerID,
 				payload.JobProgress,
 			); err != nil {
@@ -121,6 +127,7 @@ func (s *Server) handleStreamHeartbeat(
 }
 
 func (s *Server) handleStreamProgress(
+	ctx context.Context,
 	workerID string,
 	progress *pb.JobProgress,
 ) error {
@@ -147,7 +154,11 @@ func (s *Server) handleStreamProgress(
 		)
 	}
 
+	storeCtx, cancel := context.WithTimeout(ctx, progressStoreTimeout)
+	defer cancel()
+
 	if _, err := s.jobs.UpdateProgressWithLease(
+		storeCtx,
 		jobID,
 		ref,
 		progress.GetPercent(),

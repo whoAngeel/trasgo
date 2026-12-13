@@ -37,7 +37,7 @@ func TestCreateJobPublishesToBroker(t *testing.T) {
 	store := job.NewStore()
 	pub := &fakePublisher{}
 	router := New(
-		store,
+		job.NewMemoryRepository(store),
 		worker.NewRegistry(),
 		30*time.Second,
 		WithPublisher(pub),
@@ -76,7 +76,7 @@ func TestCreateJobPublishFailure(t *testing.T) {
 
 	pub := &fakePublisher{err: errors.New("nats down")}
 	router := New(
-		job.NewStore(),
+		job.NewMemoryRepository(job.NewStore()),
 		worker.NewRegistry(),
 		30*time.Second,
 		WithPublisher(pub),

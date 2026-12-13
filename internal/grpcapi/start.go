@@ -35,7 +35,7 @@ func (s *Server) StartJob(
 		return nil, status.FromContextError(err).Err()
 	}
 
-	started, err := s.jobs.StartWithLease(jobID, ref)
+	started, err := s.jobs.StartWithLease(ctx, jobID, ref)
 	if err != nil {
 		return nil, toStatusError(err)
 	}

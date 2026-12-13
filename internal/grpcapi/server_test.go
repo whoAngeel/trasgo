@@ -22,7 +22,7 @@ func newTestServer(
 	workers := worker.NewRegistry()
 
 	server := New(
-		jobs,
+		job.NewMemoryRepository(jobs),
 		workers,
 		Config{
 			WorkerTTL: 30 * time.Second,
@@ -579,7 +579,7 @@ func TestNewPanicsOnInvalidConfig(t *testing.T) {
 	}()
 
 	New(
-		job.NewStore(),
+		job.NewMemoryRepository(job.NewStore()),
 		worker.NewRegistry(),
 		Config{},
 	)

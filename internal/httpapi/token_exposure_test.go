@@ -17,7 +17,7 @@ func TestJobResponseDoesNotExposeLeaseSecrets(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	store := job.NewStore()
-	router := New(store, worker.NewRegistry(), 30*time.Second)
+	router := New(job.NewMemoryRepository(store), worker.NewRegistry(), 30*time.Second)
 
 	j, err := job.New(job.TypeSimulation, "input")
 	if err != nil {

@@ -32,6 +32,7 @@ func (s *Server) RenewLease(
 	}
 
 	renewed, err := s.jobs.RenewLease(
+		ctx,
 		jobID,
 		ref,
 		s.config.LeaseTTL,

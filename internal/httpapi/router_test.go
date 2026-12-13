@@ -17,7 +17,7 @@ func TestListJobs(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	store := job.NewStore()
-	router := New(store, worker.NewRegistry(), 30*time.Second)
+	router := New(job.NewMemoryRepository(store), worker.NewRegistry(), 30*time.Second)
 
 	newStoredJob := func() job.Job {
 		t.Helper()

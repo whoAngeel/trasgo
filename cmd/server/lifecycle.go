@@ -19,7 +19,7 @@ func serve(
 	grpcServer *grpc.Server,
 	listener net.Listener,
 	httpServer *http.Server,
-	jobStore *job.Store,
+	repository job.Repository,
 ) error {
 	g, runCtx := errgroup.WithContext(ctx)
 
@@ -50,7 +50,7 @@ func serve(
 	g.Go(func() error {
 		return job.RunLeaseReaper(
 			runCtx,
-			jobStore,
+			repository,
 			leaseReapInterval,
 			maxLeaseAttempts,
 		)

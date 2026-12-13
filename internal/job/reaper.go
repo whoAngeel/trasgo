@@ -7,9 +7,10 @@ import (
 	"time"
 )
 
+// RunLeaseReaper recupera periódicamente los jobs con lease expirado.
 func RunLeaseReaper(
 	ctx context.Context,
-	store *Store,
+	repository Repository,
 	interval time.Duration,
 	maxAttempts uint64,
 ) error {
@@ -25,13 +26,21 @@ func RunLeaseReaper(
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			recovered := store.ReapExpiredLeases(
+			recovered, err := repository.ReapExpiredLeases(
+				ctx,
 				maxAttempts,
 			)
+			if err != nil {
+				log.Printf("lease reaper: %v", err)
+				continue
+			}
 
 			for _, j := range recovered {
 				log.Printf(
-					"Lease expired: job=%s attempt=%d state =%s", j.ID, j.Attempt, j.State,
+					"Lease expired: job=%s attempt=%d state =%s",
+					j.ID,
+					j.Attempt,
+					j.State,
 				)
 			}
 		}

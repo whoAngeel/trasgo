@@ -30,13 +30,13 @@ func (c Config) Validate() error {
 type Server struct {
 	pb.UnimplementedWorkerServiceServer
 
-	jobs    *job.Store
+	jobs    job.Repository
 	workers *worker.Registry
 	config  Config
 }
 
 func New(
-	jobs *job.Store,
+	jobs job.Repository,
 	workers *worker.Registry,
 	config Config,
 ) *Server {

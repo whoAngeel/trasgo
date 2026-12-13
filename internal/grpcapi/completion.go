@@ -37,6 +37,7 @@ func (s *Server) CompleteJob(
 	}
 
 	completed, err := s.jobs.CompleteWithLease(
+		ctx,
 		jobID,
 		ref,
 		req.GetResult(),
@@ -82,6 +83,7 @@ func (s *Server) FailJob(
 	}
 
 	failed, err := s.jobs.FailWithLease(
+		ctx,
 		jobID,
 		ref,
 		req.GetError(),

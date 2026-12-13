@@ -16,7 +16,7 @@ type JobPublisher interface {
 }
 
 type API struct {
-	jobs      *job.Store
+	jobs      job.Repository
 	workers   *worker.Registry
 	ttl       time.Duration
 	publisher JobPublisher
@@ -32,7 +32,7 @@ func WithPublisher(publisher JobPublisher) Option {
 }
 
 func New(
-	jobs *job.Store,
+	jobs job.Repository,
 	workers *worker.Registry,
 	ttl time.Duration,
 	opts ...Option,

@@ -26,7 +26,7 @@ func TestWorkersEndpoints(t *testing.T) {
 		State:        worker.StateIdle,
 	})
 
-	router := New(job.NewStore(), registry, 30*time.Second)
+	router := New(job.NewMemoryRepository(job.NewStore()), registry, 30*time.Second)
 
 	get := func(target string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, target, nil)
@@ -95,7 +95,7 @@ func TestWorkersEffectiveStateOfflineWithZeroTTL(t *testing.T) {
 	})
 
 	// TTL cero: aunque el worker diga IDLE, debe reportarse OFFLINE.
-	router := New(job.NewStore(), registry, 0)
+	router := New(job.NewMemoryRepository(job.NewStore()), registry, 0)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/workers", nil)
 	rec := httptest.NewRecorder()

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -21,8 +22,8 @@ import (
 	pb "github.com/whoAngeel/worker/gen/worker/v1"
 	"github.com/whoAngeel/worker/internal/grpcapi"
 	"github.com/whoAngeel/worker/internal/httpapi"
-	"github.com/whoAngeel/worker/internal/job"
 	"github.com/whoAngeel/worker/internal/messaging"
+	"github.com/whoAngeel/worker/internal/storage/sqlite"
 	"github.com/whoAngeel/worker/internal/worker"
 )
 
@@ -42,7 +43,6 @@ type workerServer struct {
 	*grpcapi.Server
 
 	registry *worker.Registry
-	jobs     *job.Store
 }
 
 func (s *workerServer) Ping(
@@ -205,6 +205,12 @@ func (s *workerServer) GetWorker(
 }
 
 func main() {
+	if err := run(); err != nil {
+		log.Fatalf("coordinator: %v", err)
+	}
+}
+
+func run() error {
 	ctx, stop := signal.NotifyContext(
 		context.Background(),
 		os.Interrupt,
@@ -216,19 +222,19 @@ func main() {
 	// Si la apertura o una migración fallan, no se abren los servidores.
 	db, err := openStorage(ctx)
 	if err != nil {
-		log.Fatalf("init storage: %v", err)
+		return err
 	}
 	defer func() { _ = db.Close() }()
 
+	repository := sqlite.NewJobStore(db)
+
 	listener, err := net.Listen("tcp", "127.0.0.1:50051")
 	if err != nil {
-		log.Fatal(err)
+		return fmt.Errorf("listen gRPC: %w", err)
 	}
 
 	server := grpc.NewServer()
 	registry := worker.NewRegistry()
-	// TODO: sustituir por el repositorio SQLite cuando esté implementado.
-	jobStore := job.NewStore()
 
 	nc, err := nats.Connect(
 		nats.DefaultURL,
@@ -236,13 +242,13 @@ func main() {
 		nats.Timeout(3*time.Second),
 	)
 	if err != nil {
-		log.Fatalf("connect nats: %v", err)
+		return fmt.Errorf("connect nats: %w", err)
 	}
 	defer nc.Close()
 
 	js, err := jetstream.New(nc)
 	if err != nil {
-		log.Fatalf("create jetstream client: %v", err)
+		return fmt.Errorf("create jetstream client: %w", err)
 	}
 
 	topologyCtx, cancelTopology := context.WithTimeout(
@@ -252,11 +258,11 @@ func main() {
 	err = messaging.EnsureTopology(topologyCtx, js)
 	cancelTopology()
 	if err != nil {
-		log.Fatalf("ensure topology: %v", err)
+		return fmt.Errorf("ensure topology: %w", err)
 	}
 
 	router := httpapi.New(
-		jobStore,
+		repository,
 		registry,
 		workerTTL,
 		httpapi.WithPublisher(messaging.NewPublisher(js)),
@@ -271,7 +277,7 @@ func main() {
 		MaxHeaderBytes:    16 * 1024,
 	}
 
-	api := grpcapi.New(jobStore, registry, grpcapi.Config{
+	api := grpcapi.New(repository, registry, grpcapi.Config{
 		WorkerTTL: workerTTL,
 		LeaseTTL:  jobLeaseTTL,
 	})
@@ -279,15 +285,11 @@ func main() {
 	pb.RegisterWorkerServiceServer(server, &workerServer{
 		Server:   api,
 		registry: registry,
-		jobs:     jobStore,
 	})
 
 	log.Println("Worker server is running on 127.0.0.1:50051")
 
-	if err := serve(
-		ctx, server, listener, httpServer, jobStore,
-	); err != nil {
-		log.Printf("Coordinator failed :%v", err)
-		os.Exit(1)
-	}
+	return serve(
+		ctx, server, listener, httpServer, repository,
+	)
 }
