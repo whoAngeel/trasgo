@@ -14,4 +14,5 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 markers = ["hardware: runs on a real accelerator (CUDA, ROCm or MPS); skipped when absent"]
