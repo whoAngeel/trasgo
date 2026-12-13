@@ -56,6 +56,10 @@ func runHelper(mode string) int {
 	case "sleep":
 		time.Sleep(time.Minute)
 		return 0
+	case "print-pgid":
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		fmt.Printf(`{"version":1,"ok":true,"result":"%d"}`+"\n", helperProcessGroup())
+		return 0
 	case "ignore-sigterm":
 		signal.Ignore(syscall.SIGTERM)
 		time.Sleep(time.Minute)

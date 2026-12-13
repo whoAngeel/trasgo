@@ -14,6 +14,24 @@ import (
 	"time"
 )
 
+func helperProcessGroup() int {
+	return syscall.Getpgrp()
+}
+
+// Terminal signals (Ctrl+C) go to the foreground process group. The runtime
+// must not share the worker's group, or it could die before the worker
+// cancels its context and the interruption would look like a process
+// failure.
+func TestPythonExecutorRunsRuntimeInOwnProcessGroup(t *testing.T) {
+	output, err := newHelperExecutor(t, "print-pgid").Execute(context.Background(), echoTask, noProgress)
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	if output == strconv.Itoa(syscall.Getpgrp()) {
+		t.Fatalf("runtime process group = %s, same as the worker's", output)
+	}
+}
+
 func processAlive(pid int) bool {
 	return syscall.Kill(pid, 0) == nil
 }

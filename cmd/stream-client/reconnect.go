@@ -8,6 +8,7 @@ import (
 
 	pb "github.com/whoAngeel/worker/gen/worker/v1"
 	"github.com/whoAngeel/worker/internal/consumer"
+	"github.com/whoAngeel/worker/internal/executor"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -31,6 +32,7 @@ func runWorker(
 	ctx context.Context,
 	client pb.WorkerServiceClient,
 	req *pb.RegisterWorkerRequest,
+	exec *executor.Router,
 ) error {
 	const (
 		initialBackoff = time.Second
@@ -74,6 +76,7 @@ func runWorker(
 					ctx,
 					consumer.Config{
 						WorkerID: req.GetWorkerId(),
+						Executor: exec,
 					},
 					client,
 				)

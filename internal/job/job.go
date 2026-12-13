@@ -25,6 +25,7 @@ const (
 	TypeSimulation Type = "simulation"
 	TypeOCR        Type = "ocr"
 	TypeDetection  Type = "object_detection"
+	TypeMatmul     Type = "matmul"
 )
 
 type CompletionReceipt struct {
@@ -147,7 +148,7 @@ func ParseState(value string) (State, error) {
 
 func New(jobType Type, input string) (Job, error) {
 	switch jobType {
-	case TypeSimulation, TypeOCR, TypeDetection:
+	case TypeSimulation, TypeOCR, TypeDetection, TypeMatmul:
 	default:
 		return Job{}, ErrInvalidJob
 	}

@@ -103,20 +103,21 @@ func main() {
 	)
 	defer stop()
 
-	req := &pb.RegisterWorkerRequest{
-		WorkerId:  "desktop-01",
-		Hostname:  "desktop",
-		GpuModel:  "RTX 4070",
-		VramBytes: 12 * 1024 * 1024 * 1024, // 12GB
-		Capabilities: []string{
-			"ocr",
-			"simulation", // todo: delete
-			"object_detection",
-		},
-		State: pb.WorkerState_WORKER_STATE_IDLE,
+	router, err := newRouter(ctx, os.Getenv)
+	if err != nil {
+		log.Fatalf("executor setup failed: %v", err)
 	}
 
-	if err := runWorker(ctx, client, req); err != nil {
+	req := &pb.RegisterWorkerRequest{
+		WorkerId:     "desktop-01",
+		Hostname:     "desktop",
+		GpuModel:     "RTX 4070",
+		VramBytes:    12 * 1024 * 1024 * 1024, // 12GB
+		Capabilities: announcedCapabilities(router.Capabilities()),
+		State:        pb.WorkerState_WORKER_STATE_IDLE,
+	}
+
+	if err := runWorker(ctx, client, req, router); err != nil {
 		if ctx.Err() == nil {
 			log.Printf("Worker terminated: %v", err)
 		}

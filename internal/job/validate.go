@@ -12,7 +12,7 @@ import (
 // lease o finalización, en lugar de descartarlo silenciosamente.
 func ValidateNew(j Job) error {
 	switch j.Type {
-	case TypeSimulation, TypeOCR, TypeDetection:
+	case TypeSimulation, TypeOCR, TypeDetection, TypeMatmul:
 	default:
 		return fmt.Errorf("%w: invalid type", ErrInvalidJob)
 	}

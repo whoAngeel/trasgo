@@ -24,8 +24,43 @@ virtual environment interpreter directly (no shell, no `uv run`):
   - `{"version": 1, "ok": false, "error": {"code": "...", "message": "..."}}` with exit code 1
 - stderr: logs only.
 
-Error codes: `invalid_request`, `unsupported_operation`, `operation_failed`.
-Unknown fields are rejected on both sides. Supported operations: `echo`.
+Error codes: `invalid_request`, `unsupported_operation`, `invalid_input`, `operation_failed`.
+Unknown fields are rejected on both sides. Supported operations: `echo` (diagnostic) and
+`matmul`.
+
+### `matmul`
+
+Input: the job input is a JSON object `{"size": N}` with `N` an integer in `[1, 8192]`.
+It is validated before torch is imported; invalid input fails with `invalid_input`.
+The device comes from `WORKER_DEVICE`; with `auto`, a machine without CUDA or MPS fails
+instead of running on CPU. The result is a JSON string with the device, backend, timing,
+CPU-reference validation and allocator memory figures; matrices are never returned.
+
+## Running it from the worker
+
+`cmd/stream-client` enables the runtime with environment variables. Without them the worker
+only runs `simulation` and needs neither Python nor CUDA.
+
+| Variable | Meaning |
+|---|---|
+| `WORKER_PYTHON` | absolute path of the interpreter, e.g. `<repo>/runtime/python/.venv/bin/python` |
+| `WORKER_RUNTIME_DIR` | absolute path of `runtime/python` |
+| `WORKER_DEVICE` | `cuda`, `mps` or `cpu`; required and explicit when the runtime is enabled |
+
+At startup the worker runs a `{"size": 64}` matmul through the runtime. If it fails, the
+worker exits instead of announcing `matmul`. Each job then runs
+`$WORKER_PYTHON -m worker_runtime.runner` in `WORKER_RUNTIME_DIR`, in its own process group.
+
+### Error handling under the current consumer policy
+
+| Executor outcome | Supervisor action |
+|---|---|
+| `context.Canceled` / `context.DeadlineExceeded` (lease or ACK renewal lost, worker shutdown, `MaxExecutionTime`) | interruption: no `FailJob`, no ACK; the job is recovered by redelivery or the reaper |
+| `*TaskError` (`invalid_input`, `operation_failed`, `unsupported_operation`) | terminal: `FailJob` + ACK |
+| `*ProcessError` (crash, unexpected exit code, start failure) | terminal: `FailJob` + ACK |
+| `ErrProtocol`, `ErrOutputLimitExceeded` | terminal: `FailJob` + ACK |
+
+The executor never retries.
 
 ## Device selection
 

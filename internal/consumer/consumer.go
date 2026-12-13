@@ -55,6 +55,11 @@ type Config struct {
 	LeaseRenewInterval time.Duration
 	AckRenewInterval   time.Duration
 	MaxExecutionTime   time.Duration
+
+	// Executor ejecuta los jobs asignados. Si es nil, Open y OpenWithClient
+	// usan executor.New(), que solo ejecuta simulation. Debe ser un valor
+	// no nil: un puntero nil dentro de la interfaz no se detecta.
+	Executor jobExecutor
 }
 
 // Validate comprueba los campos imprescindibles antes de abrir conexiones.
@@ -151,7 +156,7 @@ type Consumer struct {
 func New(
 	broker jetstream.Consumer,
 	coordinator pb.WorkerServiceClient,
-	exec *executor.Executor,
+	exec jobExecutor,
 	config Config,
 ) (*Consumer, error) {
 	config = config.withDefaults()
@@ -245,7 +250,7 @@ func OpenWithClient(
 		return nil, err
 	}
 
-	c, err := New(broker, coordinator, executor.New(), config)
+	c, err := New(broker, coordinator, config.Executor, config)
 	if err != nil {
 		nc.Close()
 		return nil, err

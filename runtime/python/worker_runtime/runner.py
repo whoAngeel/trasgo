@@ -11,7 +11,10 @@ stdout: exactly one JSON response, nothing else.
 
 stderr: logs only.
 
-Error codes: invalid_request, unsupported_operation, operation_failed.
+Error codes: invalid_request, unsupported_operation, invalid_input,
+operation_failed.
+
+Operations: echo, matmul (see matmul.py).
 
 This module must stay importable without torch and must not spawn processes.
 """
@@ -23,6 +26,9 @@ import logging
 import sys
 from collections.abc import Callable, Mapping
 from typing import Any, TextIO
+
+from worker_runtime.errors import InvalidInput
+from worker_runtime.matmul import matmul
 
 PROTOCOL_VERSION = 1
 EXIT_OK = 0
@@ -45,7 +51,9 @@ def echo(input_: str) -> str:
     return input_
 
 
-OPERATIONS: Mapping[str, Operation] = {"echo": echo}
+OPERATIONS: Mapping[str, Operation] = {"echo": echo, "matmul": matmul}
+
+__all__ = ["InvalidInput", "OPERATIONS", "main"]
 
 
 def parse_request(raw: str) -> dict[str, Any]:
@@ -96,6 +104,9 @@ def handle(raw: str, operations: Mapping[str, Operation]) -> tuple[dict[str, Any
     log.info("job %s operation=%s started", request["job_id"], request["operation"])
     try:
         result = operation(request["input"])
+    except InvalidInput as exc:
+        log.error("job %s operation=%s rejected input: %s", request["job_id"], request["operation"], exc)
+        return failure("invalid_input", str(exc)), EXIT_ERROR
     except Exception as exc:  # every operation failure becomes a protocol error response
         log.exception("job %s operation=%s failed", request["job_id"], request["operation"])
         return failure("operation_failed", str(exc)), EXIT_ERROR
