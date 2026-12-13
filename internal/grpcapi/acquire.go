@@ -119,6 +119,13 @@ func acquireDecisionFromError(
 	err error,
 ) (*pb.AcquireJobResponse, error) {
 	switch {
+	case errors.Is(err, context.Canceled),
+		errors.Is(err, context.DeadlineExceeded):
+		return nil, status.FromContextError(err).Err()
+
+	case errors.Is(err, job.ErrStorageUnavailable):
+		return nil, status.Error(codes.Unavailable, "storage unavailable")
+
 	case errors.Is(err, job.ErrJobTerminal):
 		return alreadyTerminal(), nil
 

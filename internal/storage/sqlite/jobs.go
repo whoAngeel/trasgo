@@ -27,9 +27,6 @@ const (
 	writeOpFail
 )
 
-// errStorageBusy indica contención de almacenamiento, no datos inválidos.
-var errStorageBusy = errors.New("storage busy")
-
 // jobColumns es el orden exacto de columnas que espera scanJob.
 const jobColumns = `
 	id, type, input, state, worker_id, progress, result, error,
@@ -121,7 +118,10 @@ func getJob(
 			return job.Job{}, job.ErrNotFound
 		}
 
-		return job.Job{}, fmt.Errorf("get job: %w", err)
+		return job.Job{}, fmt.Errorf(
+			"get job: %w",
+			translateStorageError(err),
+		)
 	}
 
 	return j, nil
@@ -149,7 +149,7 @@ func (s *JobStore) queryJobs(
 ) ([]job.Job, error) {
 	rows, err := s.db.QueryContext(ctx, query)
 	if err != nil {
-		return nil, fmt.Errorf("list jobs: %w", err)
+		return nil, fmt.Errorf("list jobs: %w", translateStorageError(err))
 	}
 	defer rows.Close()
 
@@ -165,7 +165,10 @@ func (s *JobStore) queryJobs(
 	}
 
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate jobs: %w", err)
+		return nil, fmt.Errorf(
+			"iterate jobs: %w",
+			translateStorageError(err),
+		)
 	}
 
 	return jobs, nil
@@ -285,6 +288,21 @@ func scanJob(row scanner) (job.Job, error) {
 	return j, nil
 }
 
+// translateStorageError convierte la contención temporal del motor en un error
+// neutral de infraestructura. El resto se devuelve sin cambios.
+func translateStorageError(err error) error {
+	var sqliteErr *sqlitedriver.Error
+
+	if errors.As(err, &sqliteErr) {
+		switch sqliteErr.Code() {
+		case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_BUSY_SNAPSHOT:
+			return fmt.Errorf("%w: %w", job.ErrStorageUnavailable, err)
+		}
+	}
+
+	return err
+}
+
 // translateWriteError distingue el tipo de violación y la operación en curso.
 //
 // No todas las restricciones representan datos inválidos del usuario: la
@@ -314,7 +332,7 @@ func translateWriteError(op writeOp, err error) error {
 		return fmt.Errorf("%w: %w", job.ErrInvalidJob, err)
 
 	case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_BUSY_SNAPSHOT:
-		return fmt.Errorf("%w: %w", errStorageBusy, err)
+		return translateStorageError(err)
 
 	default:
 		return fmt.Errorf("sqlite error %d: %w", code, err)

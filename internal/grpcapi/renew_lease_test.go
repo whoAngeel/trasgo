@@ -281,6 +281,9 @@ func TestToStatusErrorMapping(t *testing.T) {
 		{"conflicto de finalización", job.ErrCompletionConflict, codes.FailedPrecondition},
 		{"no encontrado", job.ErrNotFound, codes.NotFound},
 		{"worker id inválido", job.ErrInvalidWorkerID, codes.InvalidArgument},
+		{"storage no disponible", job.ErrStorageUnavailable, codes.Unavailable},
+		{"cancelado", context.Canceled, codes.Canceled},
+		{"deadline excedido", context.DeadlineExceeded, codes.DeadlineExceeded},
 		{"estado inválido", job.ErrInvalidState, codes.Internal},
 		{"error desconocido", errors.New("boom"), codes.Internal},
 	}
@@ -289,6 +292,27 @@ func TestToStatusErrorMapping(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := status.Code(toStatusError(tt.err)); got != tt.want {
 				t.Fatalf("code = %s, want %s", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestAcquireDecisionFromError(t *testing.T) {
+	tests := []struct {
+		name     string
+		err      error
+		wantCode codes.Code
+	}{
+		{"storage no disponible", job.ErrStorageUnavailable, codes.Unavailable},
+		{"cancelado", context.Canceled, codes.Canceled},
+		{"deadline excedido", context.DeadlineExceeded, codes.DeadlineExceeded},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := acquireDecisionFromError(tt.err)
+			if code := status.Code(err); code != tt.wantCode {
+				t.Fatalf("code = %s, want %s", code, tt.wantCode)
 			}
 		})
 	}

@@ -1,6 +1,7 @@
 package grpcapi
 
 import (
+	"context"
 	"errors"
 	"log"
 	"strings"
@@ -66,6 +67,13 @@ func toStatusError(err error) error {
 	switch {
 	case err == nil:
 		return nil
+
+	case errors.Is(err, context.Canceled),
+		errors.Is(err, context.DeadlineExceeded):
+		return status.FromContextError(err).Err()
+
+	case errors.Is(err, job.ErrStorageUnavailable):
+		return status.Error(codes.Unavailable, "storage unavailable")
 
 	case errors.Is(err, job.ErrNotFound):
 		return status.Error(codes.NotFound, "job not found")

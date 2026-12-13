@@ -106,6 +106,11 @@ var (
 	ErrLeaseRequired = errors.New("lease required for this operation")
 
 	ErrInvalidLeaseTTL = errors.New("invalid lease TTL")
+
+	// ErrStorageUnavailable indica contención temporal del almacenamiento.
+	// La capa de transporte puede traducirlo a Unavailable sin conocer el
+	// motor de base de datos.
+	ErrStorageUnavailable = errors.New("storage unavailable")
 )
 
 func (s State) IsTerminal() bool {
