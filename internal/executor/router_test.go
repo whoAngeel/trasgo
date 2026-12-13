@@ -64,3 +64,14 @@ func TestRouterCapabilities(t *testing.T) {
 		t.Fatalf("Capabilities() with Python = %v", got)
 	}
 }
+
+// The supervisor stores err.Error() as the job error, so unimplemented types
+// must keep the text the previous executor produced.
+func TestRouterKeepsUnsupportedTaskText(t *testing.T) {
+	for _, taskType := range []string{"ocr", "object_detection"} {
+		_, err := NewRouter(nil).Execute(context.Background(), Task{ID: "job-001", Type: taskType}, noProgress)
+		if err == nil || err.Error() != "unsupported task type" {
+			t.Fatalf("Execute(%q) error = %v, want %q", taskType, err, "unsupported task type")
+		}
+	}
+}

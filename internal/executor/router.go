@@ -34,7 +34,9 @@ func (r *Router) Execute(ctx context.Context, task Task, progress ProgressFunc) 
 		}
 		return r.python.Execute(ctx, task, progress)
 	default:
-		return "", fmt.Errorf("%w: %q", ErrUnsupportedTask, task.Type)
+		// The Go executor rejects unknown types with ErrUnsupportedTask,
+		// keeping the error text the worker stored before the router.
+		return r.simulation.Execute(ctx, task, progress)
 	}
 }
 
