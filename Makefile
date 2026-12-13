@@ -1,6 +1,7 @@
 .PHONY: test-executor-race proto server client build stream-client nats-up nats-down nats-logs publisher subscriber js-setup js-publisher js-consumer
 
 proto:
+	mkdir -p gen
 	protoc -I proto \
 		--go_out=gen \
 		--go_opt=paths=source_relative \
