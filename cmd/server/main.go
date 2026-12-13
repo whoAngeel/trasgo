@@ -231,6 +231,7 @@ func run() error {
 	defer func() { _ = db.Close() }()
 
 	repository := sqlite.NewJobStore(db)
+	outboxRepository := sqlite.NewOutboxStore(db)
 	registry := worker.NewRegistry()
 
 	nc, err := nats.Connect(
@@ -271,9 +272,11 @@ func run() error {
 
 	server := grpc.NewServer()
 
+	publisher := messaging.NewPublisher(js)
+
 	relay, err := outbox.NewRelay(
-		sqlite.NewOutboxStore(db),
-		messaging.NewPublisher(js),
+		outboxRepository,
+		publisher,
 		outbox.Config{
 			PollInterval:   outbox.DefaultPollInterval,
 			PublishTimeout: outbox.DefaultPublishTimeout,

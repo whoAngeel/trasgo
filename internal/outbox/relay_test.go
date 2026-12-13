@@ -169,7 +169,7 @@ func TestRelayPublishSuccess(t *testing.T) {
 func TestRelayPublishFailure(t *testing.T) {
 	repository := newFakeRepository()
 	repository.messages = []Message{
-		{ID: "event-1", JobID: "job-1", Attempts: 0},
+		{ID: "event-1", JobID: "job-1", EventType: EventJobCreated, Attempts: 0},
 	}
 
 	publisher := &fakePublisher{err: errors.New("nats down")}
@@ -199,6 +199,56 @@ func TestRelayPublishFailure(t *testing.T) {
 	}
 	if !strings.Contains(failure.reason, "nats down") {
 		t.Errorf("reason = %q, want que contenga %q", failure.reason, "nats down")
+	}
+
+	wantNext := fixed.Add(2 * time.Second)
+	if !failure.nextAttemptAt.Equal(wantNext) {
+		t.Errorf(
+			"next_attempt_at = %v, want %v",
+			failure.nextAttemptAt,
+			wantNext,
+		)
+	}
+}
+
+func TestRelayUnsupportedEventType(t *testing.T) {
+	repository := newFakeRepository()
+	repository.messages = []Message{
+		{ID: "event-1", JobID: "job-1", EventType: "job.unknown", Attempts: 0},
+	}
+
+	publisher := &fakePublisher{}
+	relay := newTestRelay(t, repository, publisher, testConfig())
+
+	fixed := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	relay.now = func() time.Time { return fixed }
+
+	if err := relay.processBatch(context.Background()); err != nil {
+		t.Fatalf("processBatch() error = %v", err)
+	}
+
+	if len(publisher.ids) != 0 {
+		t.Fatalf("publicados = %v, want ninguno", publisher.ids)
+	}
+
+	repository.mu.Lock()
+	defer repository.mu.Unlock()
+
+	if len(repository.published) != 0 {
+		t.Fatalf("MarkPublished = %v, want ninguno", repository.published)
+	}
+	if len(repository.failures) != 1 {
+		t.Fatalf("fallos = %d, want 1", len(repository.failures))
+	}
+
+	failure := repository.failures[0]
+
+	if !strings.Contains(failure.reason, "unsupported event type") {
+		t.Errorf(
+			"reason = %q, want que contenga %q",
+			failure.reason,
+			"unsupported event type",
+		)
 	}
 
 	wantNext := fixed.Add(2 * time.Second)
@@ -273,7 +323,7 @@ func TestRelayMarkPublishedFailure(t *testing.T) {
 func TestRelayUsesPersistedAttemptsForBackoff(t *testing.T) {
 	repository := newFakeRepository()
 	repository.messages = []Message{
-		{ID: "event-1", JobID: "job-1", Attempts: 3},
+		{ID: "event-1", JobID: "job-1", EventType: EventJobCreated, Attempts: 3},
 	}
 
 	publisher := &fakePublisher{err: errors.New("nats down")}

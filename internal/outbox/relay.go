@@ -161,6 +161,9 @@ func (r *Relay) processBatch(ctx context.Context) error {
 
 // processMessage publica un mensaje y persiste el resultado.
 //
+// Solo se soporta EventJobCreated. Un tipo desconocido no se publica: se
+// registra el fallo con backoff para no consultarlo continuamente.
+//
 // Un fallo de publicación se registra con el próximo reintento; no aborta el
 // resto del lote. Los errores de persistencia se devuelven para que el lote los
 // registre.
@@ -168,16 +171,42 @@ func (r *Relay) processMessage(
 	ctx context.Context,
 	message Message,
 ) error {
+	if message.EventType != EventJobCreated {
+		reason := fmt.Errorf(
+			"unsupported event type %q",
+			message.EventType,
+		)
+
+		nextAttemptAt, err := r.recordFailure(ctx, message, reason)
+		if err != nil {
+			return err
+		}
+
+		log.Printf(
+			"outbox relay: unsupported event event=%s job_id=%s type=%s attempts=%d next_attempt_at=%s",
+			message.ID,
+			message.JobID,
+			message.EventType,
+			message.Attempts,
+			nextAttemptAt.UTC().Format(time.RFC3339),
+		)
+
+		return nil
+	}
+
 	publishCtx, cancel := context.WithTimeout(
 		ctx,
 		r.config.PublishTimeout,
 	)
 
-	err := r.publisher.PublishJob(publishCtx, message.JobID)
+	publishErr := r.publisher.PublishJob(
+		publishCtx,
+		message.JobID,
+	)
 
 	cancel()
 
-	if err == nil {
+	if publishErr == nil {
 		storeCtx, cancelStore := context.WithTimeout(
 			ctx,
 			r.config.StorageTimeout,
@@ -191,6 +220,8 @@ func (r *Relay) processMessage(
 		cancelStore()
 
 		if markErr != nil {
+			// La publicación ya ocurrió: no se revierte ni se elimina del
+			// broker. El registro queda pendiente y se republicará.
 			return fmt.Errorf("mark published: %w", markErr)
 		}
 
@@ -204,32 +235,14 @@ func (r *Relay) processMessage(
 	}
 
 	if ctx.Err() != nil {
-		// Apagado del coordinador: no se registra un fallo artificial.
+		// Apagado del coordinador: el registro queda pendiente y el próximo
+		// arranque lo recupera.
 		return nil
 	}
 
-	nextAttemptAt := r.now().Add(retryDelay(
-		message.Attempts,
-		r.config.RetryBaseDelay,
-		r.config.RetryMaxDelay,
-	))
-
-	storeCtx, cancelStore := context.WithTimeout(
-		ctx,
-		r.config.StorageTimeout,
-	)
-
-	recordErr := r.repository.RecordFailure(
-		storeCtx,
-		message.ID,
-		err.Error(),
-		nextAttemptAt,
-	)
-
-	cancelStore()
-
-	if recordErr != nil {
-		return fmt.Errorf("record failure: %w", recordErr)
+	nextAttemptAt, err := r.recordFailure(ctx, message, publishErr)
+	if err != nil {
+		return err
 	}
 
 	log.Printf(
@@ -238,8 +251,44 @@ func (r *Relay) processMessage(
 		message.JobID,
 		message.Attempts,
 		nextAttemptAt.UTC().Format(time.RFC3339),
-		err,
+		publishErr,
 	)
 
 	return nil
+}
+
+// recordFailure calcula el próximo intento y lo persiste.
+//
+// Devuelve el instante programado para que el llamador lo registre. Un error
+// aquí es de almacenamiento, no de publicación.
+func (r *Relay) recordFailure(
+	ctx context.Context,
+	message Message,
+	reason error,
+) (time.Time, error) {
+	nextAttemptAt := r.now().UTC().Add(retryDelay(
+		message.Attempts,
+		r.config.RetryBaseDelay,
+		r.config.RetryMaxDelay,
+	))
+
+	storeCtx, cancel := context.WithTimeout(
+		ctx,
+		r.config.StorageTimeout,
+	)
+
+	recordErr := r.repository.RecordFailure(
+		storeCtx,
+		message.ID,
+		reason.Error(),
+		nextAttemptAt,
+	)
+
+	cancel()
+
+	if recordErr != nil {
+		return time.Time{}, fmt.Errorf("record failure: %w", recordErr)
+	}
+
+	return nextAttemptAt, nil
 }
