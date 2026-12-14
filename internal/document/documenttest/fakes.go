@@ -4,12 +4,14 @@ package documenttest
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"image/png"
 	"io"
 	"os"
+	"sort"
 	"sync"
 	"testing"
 	"time"
@@ -90,6 +92,73 @@ func (r *Repository) finish(ctx context.Context, id string, state document.State
 	return nil
 }
 
+func (r *Repository) ListStaleUploading(ctx context.Context, createdBefore time.Time, after document.Cursor, limit int) ([]document.Document, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		return nil, fmt.Errorf("list stale uploading: invalid limit %d", limit)
+	}
+	cutoff := createdBefore.UnixMilli()
+	cursorZero := after.CreatedAt.IsZero() && after.ID == ""
+	cursorAt := after.CreatedAt.UnixMilli()
+	docs := make([]document.Document, 0)
+	for _, doc := range r.Docs {
+		if doc.State != document.StateUploading {
+			continue
+		}
+		created := doc.CreatedAt.UnixMilli()
+		if created >= cutoff {
+			continue
+		}
+		if !cursorZero {
+			if created < cursorAt || (created == cursorAt && doc.ID <= after.ID) {
+				continue
+			}
+		}
+		docs = append(docs, doc)
+	}
+	sort.Slice(docs, func(i, j int) bool {
+		ci, cj := docs[i].CreatedAt.UnixMilli(), docs[j].CreatedAt.UnixMilli()
+		if ci != cj {
+			return ci < cj
+		}
+		return docs[i].ID < docs[j].ID
+	})
+	if len(docs) > limit {
+		docs = docs[:limit]
+	}
+	return docs, nil
+}
+
+func (r *Repository) FinishObserved(ctx context.Context, id string, observedUpdatedAt time.Time, state document.State, reason string, at time.Time) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	doc, ok := r.Docs[id]
+	if !ok {
+		return false, nil
+	}
+	if doc.State != document.StateUploading || doc.UpdatedAt.UnixMilli() != observedUpdatedAt.UnixMilli() {
+		return false, nil
+	}
+	switch state {
+	case document.StateReady:
+		doc.Error = ""
+	case document.StateFailed:
+		doc.Error = document.TruncateError(reason)
+	default:
+		return false, fmt.Errorf("finish observed document: invalid state %q", state)
+	}
+	doc.State, doc.UpdatedAt = state, at
+	r.Docs[id] = doc
+	return true, nil
+}
+
 // Store is an in-memory objectstore.Store. Put records what it received.
 type Store struct {
 	mu      sync.Mutex
@@ -103,6 +172,20 @@ type Store struct {
 	BlockPut bool
 	// OnPut runs at the start of Put with the received body.
 	OnPut func(body io.Reader)
+
+	// GetErr is returned by Get when non-nil.
+	GetErr error
+	// GetBody, when non-nil, replaces the stored body returned by Get.
+	GetBody []byte
+	// GetSize, when non-nil, overrides ObjectInfo.Size returned by Get.
+	GetSize *int64
+	// OnGet runs after Get's context check and before reading the store.
+	OnGet func(key string)
+	// GetKeys records every key requested from Get.
+	GetKeys []string
+	// ReadersOpened and ReadersClosed count returned readers and their Close calls.
+	ReadersOpened int
+	ReadersClosed int
 }
 
 func NewStore() *Store {
@@ -136,18 +219,63 @@ func (s *Store) Put(ctx context.Context, key string, body io.Reader, size int64,
 }
 
 func (s *Store) Get(ctx context.Context, key string) (io.ReadCloser, objectstore.ObjectInfo, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, objectstore.ObjectInfo{}, err
+	}
+	if s.OnGet != nil {
+		s.OnGet(key)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.GetKeys = append(s.GetKeys, key)
+	if s.GetErr != nil {
+		return nil, objectstore.ObjectInfo{}, s.GetErr
+	}
 	data, ok := s.Objects[key]
 	if !ok {
-		return nil, objectstore.ObjectInfo{}, objectstore.ErrObjectNotFound
+		return nil, objectstore.ObjectInfo{}, fmt.Errorf("get %q: %w: %w", key, objectstore.ErrObjectNotFound, objectstore.ErrKeyAbsent)
 	}
-	return io.NopCloser(bytes.NewReader(data)), objectstore.ObjectInfo{Key: key, Size: int64(len(data))}, nil
+	if s.GetBody != nil {
+		data = s.GetBody
+	}
+	size := int64(len(data))
+	if s.GetSize != nil {
+		size = *s.GetSize
+	}
+	s.ReadersOpened++
+	return &trackedReader{store: s, ctx: ctx, r: bytes.NewReader(data)}, objectstore.ObjectInfo{Key: key, Size: size}, nil
 }
 
 func (s *Store) Stat(ctx context.Context, key string) (objectstore.ObjectInfo, error) {
-	_, info, err := s.Get(ctx, key)
-	return info, err
+	body, info, err := s.Get(ctx, key)
+	if err != nil {
+		return info, err
+	}
+	_ = body.Close()
+	return info, nil
+}
+
+type trackedReader struct {
+	store *Store
+	ctx   context.Context
+	r     *bytes.Reader
+	once  sync.Once
+}
+
+func (r *trackedReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.r.Read(p)
+}
+
+func (r *trackedReader) Close() error {
+	r.once.Do(func() {
+		r.store.mu.Lock()
+		r.store.ReadersClosed++
+		r.store.mu.Unlock()
+	})
+	return nil
 }
 
 func (s *Store) Delete(ctx context.Context, key string) error {

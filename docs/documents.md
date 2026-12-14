@@ -59,11 +59,11 @@ Devuelve `id`, `original_name` (saneado), `content_type`, `size_bytes`, `sha256`
 `height`, `state`, `error` (si `failed`), `created_at` y `updated_at`. No expone la object key.
 Un id inexistente o que no es UUID responde 404.
 
-## Estados y reconciliación
+## Estados
 
 1. Se valida la imagen en un archivo temporal privado (`0600`), calculando el SHA-256 al escribirlo.
 2. Se crea el documento `uploading` con su object key `documents/<id>/original`. Si falla, no se sube nada.
-3. Se sube el archivo temporal (rebobinable: el SDK puede reintentar).
+3. Se sube el archivo temporal (rebobinable: el SDK puede reintentar) con un plazo propio de 2 min.
 4. Se marca `ready` tras confirmar el Put, con un timeout propio de 5 s que no depende de la cancelación de la solicitud.
    Cualquier error del Put deja el documento en `uploading`, incluso un 4xx: el SDK reintenta, y un intento
    anterior puede haber guardado el objeto aunque el último fallara. `failed` queda solo para fallos locales
@@ -73,8 +73,41 @@ Un id inexistente o que no es UUID responde 404.
 Ninguna transacción de SQLite queda abierta durante la subida. Un documento que queda en
 `uploading` después de su solicitud tiene un resultado desconocido (cualquier error del Put,
 o Put confirmado pero sin poder marcarlo `ready`). Conserva `object_key`, `sha256`
-y `size_bytes` para reconciliarlo; el coordinador registra esos casos en el log. La
-reconciliación no es automática.
+y `size_bytes` para reconciliarlo; el coordinador registra esos casos en el log.
+
+## Reconciliación
+
+Cuando hay almacenamiento configurado, el coordinador ejecuta una reconciliación
+automática para resolver los documentos que quedaron en `uploading` por un Put
+ambiguo o una caída del coordinador. Cada 30 s lista como máximo 10 documentos
+`uploading` con más de 5 min de antigüedad, lee cada objeto con un timeout de
+30 s y compara su tamaño y SHA-256 con los metadatos. El Put de una subida tiene
+un plazo propio de 2 min, y el marcado final 5 s; por eso el mínimo de 5 min
+supera el tiempo máximo que una subida activa puede seguir en `uploading`.
+
+Resultados:
+
+- El tamaño y el SHA-256 coinciden: el documento pasa a `ready`.
+- El objeto existe pero el tamaño o el SHA-256 no coinciden: pasa a `failed`
+  con el motivo `stored object does not match`.
+- El GET confirma que la clave no existe (`NoSuchKey`): pasa a `failed` con el
+  motivo `stored object is missing`.
+- Cualquier otro error (red, credenciales, bucket ausente, timeout de objeto o
+  un 404 sin `NoSuchKey`) deja el documento en `uploading` para otra pasada.
+
+Un `HEAD` que responde 404 no confirma ausencia: no trae cuerpo de error y no
+permite distinguir una clave ausente de un bucket ausente. Solo el código
+`NoSuchKey` de un GET confirma que la clave no existe.
+
+El cursor es round-robin y vive en memoria: cada pasada empieza después del
+último documento listado y, si la pasada devuelve menos de 10 documentos,
+vuelve al inicio. Así un documento que falla de forma persistente se visita
+como máximo una vez por vuelta completa. El cursor no se conserva entre
+reinicios: tras reiniciar, la primera pasada vuelve a empezar por el principio.
+
+La reconciliación nunca borra objetos, no lista el bucket y no deduplica. Si
+RustFS no devuelve `NoSuchKey` en el GET de una clave ausente, la ausencia no se
+puede confirmar y el documento permanece en `uploading`.
 
 ## Acceso de workers (GetDocumentAccess)
 

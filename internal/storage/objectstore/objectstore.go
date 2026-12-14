@@ -15,6 +15,13 @@ import (
 var (
 	// ErrObjectNotFound reports that the key does not exist in the bucket.
 	ErrObjectNotFound = errors.New("object not found")
+	// ErrKeyAbsent reports that a GET confirmed that the key does not exist.
+	// It is wrapped in addition to ErrObjectNotFound only when the S3 API
+	// error code is exactly NoSuchKey (the XML error body of a GET). A HEAD
+	// NotFound response or a bare HTTP 404 stays ErrObjectNotFound only:
+	// without a body it cannot distinguish a missing key from a missing or
+	// inaccessible bucket.
+	ErrKeyAbsent = errors.New("object key confirmed absent")
 	// ErrBucketNotFound reports that the configured bucket does not exist.
 	ErrBucketNotFound = errors.New("bucket not found")
 	// ErrAccessDenied reports that the credentials are not allowed to
@@ -32,9 +39,10 @@ type ObjectInfo struct {
 }
 
 // Store stores and retrieves objects by key. Errors wrap the original cause:
-// match them with errors.Is against ErrObjectNotFound, ErrBucketNotFound,
-// ErrAccessDenied, context.Canceled or context.DeadlineExceeded. Any other
-// error (network, server, invalid response) is returned wrapped as is.
+// match them with errors.Is against ErrObjectNotFound, ErrKeyAbsent,
+// ErrBucketNotFound, ErrAccessDenied, context.Canceled or
+// context.DeadlineExceeded. Any other error (network, server, invalid
+// response) is returned wrapped as is.
 type Store interface {
 	// Put uploads size bytes read from body. size must be the exact length:
 	// the body is streamed, not buffered. A body that does not implement

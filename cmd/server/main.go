@@ -318,11 +318,18 @@ func run() error {
 		return fmt.Errorf("create outbox relay: %w", err)
 	}
 
+	documentStore := sqlite.NewDocumentStore(db)
 	router := httpapi.New(
 		repository, registry, workerTTL,
 		httpapi.WithEnabledJobTypes(enabledTypes),
-		httpapi.WithDocuments(document.NewService(sqlite.NewDocumentStore(db), objects)),
+		httpapi.WithDocuments(document.NewService(documentStore, objects)),
 	)
+
+	stopReconciler, err := startDocumentReconciler(ctx, documentStore, objects)
+	if err != nil {
+		return fmt.Errorf("start document reconciler: %w", err)
+	}
+	defer stopReconciler()
 	httpServer := &http.Server{
 		Addr:              "127.0.0.1:3051",
 		Handler:           router,

@@ -32,15 +32,23 @@ var (
 )
 
 const (
-	// finalizeTimeout bounds the state update after Put. It runs detached
+	// PutTimeout bounds the object store Put call. The HTTP connection
+	// deadlines do not bound a streamed PutObject.
+	PutTimeout = 2 * time.Minute
+	// FinalizeTimeout bounds the state update after Put. It runs detached
 	// from the request so a client that leaves does not hide the outcome.
-	finalizeTimeout = 5 * time.Second
+	FinalizeTimeout = 5 * time.Second
 	// failedReason is the only error text stored and exposed: storage
 	// details stay in the logs.
 	failedReason      = "upload could not be sent to object storage"
 	maxOriginalName   = 255
 	maxStoredErrorLen = 200
 )
+
+// UploadWindow returns the longest time an active upload can spend in the
+// uploading state before its outcome must be settled: PutTimeout plus
+// FinalizeTimeout.
+func UploadWindow() time.Duration { return PutTimeout + FinalizeTimeout }
 
 // Service runs the upload flow.
 type Service struct {
@@ -50,6 +58,8 @@ type Service struct {
 	// TempDir holds the temporary upload files; empty means os.TempDir.
 	TempDir string
 	Limits  Limits
+	// PutTimeout bounds each Put call; zero uses the default PutTimeout.
+	PutTimeout time.Duration
 
 	now   func() time.Time
 	newID func() string
@@ -59,11 +69,12 @@ type Service struct {
 // ErrStorageUnavailable while Get keeps working.
 func NewService(repo Repository, store objectstore.Store) *Service {
 	return &Service{
-		repo:   repo,
-		store:  store,
-		Limits: DefaultLimits,
-		now:    time.Now,
-		newID:  uuid.NewString,
+		repo:       repo,
+		store:      store,
+		Limits:     DefaultLimits,
+		PutTimeout: PutTimeout,
+		now:        time.Now,
+		newID:      uuid.NewString,
 	}
 }
 
@@ -126,8 +137,14 @@ func (s *Service) Upload(ctx context.Context, originalName string, src io.Reader
 		// Nothing was sent: the object does not exist.
 		return s.fail(ctx, doc, fmt.Errorf("rewind temporary file: %w", err))
 	}
+	putTimeout := s.PutTimeout
+	if putTimeout <= 0 {
+		putTimeout = PutTimeout
+	}
+	putCtx, cancelPut := context.WithTimeout(ctx, putTimeout)
 	// The temporary file is an io.Seeker, so the adapter may retry the Put.
-	putErr := s.store.Put(ctx, doc.ObjectKey, upload.file, upload.size, doc.ContentType)
+	putErr := s.store.Put(putCtx, doc.ObjectKey, upload.file, upload.size, doc.ContentType)
+	cancelPut()
 	if putErr != nil {
 		// Any Put error leaves the outcome unknown: the SDK may retry, and an
 		// earlier attempt may have stored the object even when the last one
@@ -136,7 +153,7 @@ func (s *Service) Upload(ctx context.Context, originalName string, src io.Reader
 		return doc, fmt.Errorf("%w: %w", ErrUploadUncertain, putErr)
 	}
 
-	finalizeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finalizeTimeout)
+	finalizeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), FinalizeTimeout)
 	defer cancel()
 	at := s.now().UTC().Truncate(time.Millisecond)
 	if err := s.repo.MarkReady(finalizeCtx, doc.ID, at); err != nil {
@@ -149,7 +166,7 @@ func (s *Service) Upload(ctx context.Context, originalName string, src io.Reader
 
 // fail records a definitive upload failure.
 func (s *Service) fail(ctx context.Context, doc Document, cause error) (Document, error) {
-	finalizeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finalizeTimeout)
+	finalizeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), FinalizeTimeout)
 	defer cancel()
 	at := s.now().UTC().Truncate(time.Millisecond)
 	if err := s.repo.MarkFailed(finalizeCtx, doc.ID, failedReason, at); err != nil {

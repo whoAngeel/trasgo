@@ -150,13 +150,19 @@ func (s *S3) PresignGet(ctx context.Context, key string, ttl time.Duration) (str
 // classify adds the matching sentinel while keeping the SDK error in the
 // chain. HEAD responses carry no error body, so the HTTP status is used when
 // there is no S3 error code; a HEAD 404 cannot tell a missing bucket from a
-// missing key and is reported as ErrObjectNotFound.
+// missing key and is reported as ErrObjectNotFound. Only an API error with
+// the exact code NoSuchKey (returned by GET with an XML body) also wraps
+// ErrKeyAbsent.
 func classify(operation, key string, err error) error {
 	var sentinel error
+	keyAbsent := false
 	var apiErr smithy.APIError
 	if errors.As(err, &apiErr) {
 		switch apiErr.ErrorCode() {
-		case "NoSuchKey", "NotFound":
+		case "NoSuchKey":
+			sentinel = ErrObjectNotFound
+			keyAbsent = true
+		case "NotFound":
 			sentinel = ErrObjectNotFound
 		case "NoSuchBucket":
 			sentinel = ErrBucketNotFound
@@ -174,6 +180,9 @@ func classify(operation, key string, err error) error {
 		}
 	}
 	if sentinel != nil {
+		if keyAbsent {
+			return fmt.Errorf("objectstore: %s %q: %w: %w: %w", operation, key, sentinel, ErrKeyAbsent, err)
+		}
 		return fmt.Errorf("objectstore: %s %q: %w: %w", operation, key, sentinel, err)
 	}
 	return fmt.Errorf("objectstore: %s %q: %w", operation, key, err)

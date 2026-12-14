@@ -236,6 +236,23 @@ func TestMissingObject(t *testing.T) {
 	}
 }
 
+// Only GET's NoSuchKey XML code confirms absence; HEAD 404 cannot tell a
+// missing key from a missing bucket.
+func TestKeyAbsentOnlyOnNoSuchKey(t *testing.T) {
+	store, _, _ := newTestStore(t)
+	_, _, getErr := store.Get(context.Background(), "missing")
+	if !errors.Is(getErr, ErrKeyAbsent) || !errors.Is(getErr, ErrObjectNotFound) {
+		t.Fatalf("Get() error = %v, want ErrKeyAbsent and ErrObjectNotFound", getErr)
+	}
+	_, statErr := store.Stat(context.Background(), "missing")
+	if errors.Is(statErr, ErrKeyAbsent) {
+		t.Fatalf("Stat() error = %v, HEAD 404 must not be ErrKeyAbsent", statErr)
+	}
+	if !errors.Is(statErr, ErrObjectNotFound) {
+		t.Fatalf("Stat() error = %v, want ErrObjectNotFound", statErr)
+	}
+}
+
 func TestAccessDenied(t *testing.T) {
 	store, _, _ := newTestStore(t)
 	ctx := context.Background()

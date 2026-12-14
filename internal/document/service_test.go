@@ -312,6 +312,25 @@ func TestUploadCanceledDuringPut(t *testing.T) {
 	documenttest.AssertEmptyDir(t, f.tempDir)
 }
 
+func TestUploadPutHonorsTimeout(t *testing.T) {
+	f := newFixture(t)
+	f.service.PutTimeout = 20 * time.Millisecond
+	f.store.BlockPut = true
+	start := time.Now()
+	doc, err := f.service.Upload(context.Background(), "a.png", bytes.NewReader(documenttest.PNG(t, 64, 64)))
+	if !errors.Is(err, document.ErrUploadUncertain) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Upload() error = %v, want ErrUploadUncertain wrapping context.DeadlineExceeded", err)
+	}
+	if time.Since(start) > time.Second {
+		t.Fatalf("Upload() took %v, want it bounded by the put timeout", time.Since(start))
+	}
+	stored := f.repo.Docs[doc.ID]
+	if stored.State != document.StateUploading || stored.Error != "" {
+		t.Fatalf("stored document = %+v, want uploading", stored)
+	}
+	documenttest.AssertEmptyDir(t, f.tempDir)
+}
+
 func TestUploadWithoutStorage(t *testing.T) {
 	service := document.NewService(documenttest.NewRepository(), nil)
 	if service.StorageConfigured() {
