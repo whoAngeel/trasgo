@@ -8,6 +8,9 @@ import (
 	"testing"
 )
 
+// latestSchemaVersion is the version Migrate reaches.
+const latestSchemaVersion = 4
+
 func dbVersion(t *testing.T, db *sql.DB) int64 {
 	t.Helper()
 	provider, err := newMigrationProvider(db)
@@ -150,7 +153,7 @@ func TestMigrationAddMatmulPreservesEveryRowAcrossUpAndDown(t *testing.T) {
 	if err := Migrate(context.Background(), db); err != nil {
 		t.Fatalf("Migrate() error = %v", err)
 	}
-	assertVersionMatchesSchema(t, db, 3)
+	assertVersionMatchesSchema(t, db, latestSchemaVersion)
 	assertConnectionClean(t, db)
 	if after := dumpTables(t, db); after != before {
 		t.Fatalf("rows changed by up:\nbefore:\n%s\nafter:\n%s", before, after)
@@ -234,7 +237,7 @@ func TestMigrationAddMatmulRollsBackAndCanBeRetried(t *testing.T) {
 			if err := Migrate(context.Background(), db); err != nil {
 				t.Fatalf("retry Migrate() error = %v", err)
 			}
-			assertVersionMatchesSchema(t, db, 3)
+			assertVersionMatchesSchema(t, db, latestSchemaVersion)
 			assertConnectionClean(t, db)
 			assertNoForeignKeyViolations(t, db)
 		})

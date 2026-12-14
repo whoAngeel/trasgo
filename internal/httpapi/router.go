@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/whoAngeel/worker/internal/document"
 	"github.com/whoAngeel/worker/internal/job"
 	"github.com/whoAngeel/worker/internal/worker"
 )
@@ -18,6 +19,9 @@ type API struct {
 	// nil significa que no se configuró: se aceptan todos los tipos
 	// conocidos por el dominio.
 	enabledTypes map[job.Type]struct{}
+
+	// documents is nil when the document endpoints are not wired.
+	documents *document.Service
 }
 
 // Option configura opcionalmente el API HTTP.
@@ -66,6 +70,9 @@ func New(
 	v1.POST("/jobs", api.createJob)
 	v1.GET("/jobs", api.listJobs)
 	v1.GET("/jobs/:id", api.getJob)
+
+	v1.POST("/documents", api.createDocument)
+	v1.GET("/documents/:id", api.getDocument)
 
 	v1.GET("/workers", api.listWorkers)
 	v1.GET("/workers/:id", api.getWorker)

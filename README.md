@@ -34,3 +34,8 @@ watch -n 2 'grpcurl -plaintext \
 ### Tipos de job habilitados
 `COORDINATOR_ENABLED_JOB_TYPES` (por defecto `simulation,matmul`) controla qué
 tipos admite `POST /api/v1/jobs`. Ver [docs/job-types.md](docs/job-types.md).
+
+### Documentos
+
+`POST /api/v1/documents` sube imágenes PNG/JPEG a RustFS (S3) y `GET /api/v1/documents/:id`
+consulta sus metadatos. Ver [docs/documents.md](docs/documents.md).

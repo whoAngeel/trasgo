@@ -20,6 +20,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	pb "github.com/whoAngeel/worker/gen/worker/v1"
+	"github.com/whoAngeel/worker/internal/document"
 	"github.com/whoAngeel/worker/internal/grpcapi"
 	"github.com/whoAngeel/worker/internal/httpapi"
 	"github.com/whoAngeel/worker/internal/messaging"
@@ -227,6 +228,13 @@ func run() error {
 	}
 	log.Printf("enabled job types: %s", joinTypes(enabledTypes, ","))
 
+	// Partial or invalid S3 settings stop the coordinator; none at all
+	// leaves the document uploads disabled.
+	objects, err := loadObjectStore(os.Getenv)
+	if err != nil {
+		return err
+	}
+
 	// El almacenamiento debe estar disponible antes de aceptar trabajos.
 	// Si la apertura o una migración fallan, no se abren los servidores.
 	db, err := openStorage(ctx)
@@ -313,6 +321,7 @@ func run() error {
 	router := httpapi.New(
 		repository, registry, workerTTL,
 		httpapi.WithEnabledJobTypes(enabledTypes),
+		httpapi.WithDocuments(document.NewService(sqlite.NewDocumentStore(db), objects)),
 	)
 	httpServer := &http.Server{
 		Addr:              "127.0.0.1:3051",

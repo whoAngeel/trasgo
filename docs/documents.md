@@ -1,0 +1,74 @@
+# Documentos
+
+El coordinador acepta imágenes por HTTP, guarda su contenido en un almacenamiento
+de objetos compatible con S3 (RustFS en el homelab) y sus metadatos en SQLite.
+Todavía no crea jobs ni los workers descargan documentos.
+
+## Configuración
+
+Variables del coordinador (todas obligatorias salvo `S3_FORCE_PATH_STYLE`):
+
+| Variable | Ejemplo |
+| --- | --- |
+| `S3_ENDPOINT` | `https://s3.home.whoangel.work` |
+| `S3_REGION` | `us-east-1` |
+| `S3_BUCKET` | `trasgo-dev` |
+| `S3_ACCESS_KEY_ID` | — |
+| `S3_SECRET_ACCESS_KEY` | — |
+| `S3_FORCE_PATH_STYLE` | `true` (por defecto `false`) |
+
+- Sin ninguna variable `S3_*`: los jobs funcionan igual, `POST /api/v1/documents`
+  responde 503 y `GET /api/v1/documents/:id` sigue leyendo SQLite.
+- Con algunas variables pero no todas, o con valores inválidos, el coordinador no arranca.
+- El bucket lo aprovisiona la infraestructura: el coordinador no lo crea ni lo verifica al arrancar.
+
+## `POST /api/v1/documents`
+
+`multipart/form-data` con la imagen en el campo `file`. Otros campos se ignoran.
+
+```sh
+curl -i -F file=@factura.png http://127.0.0.1:3051/api/v1/documents
+```
+
+Límites:
+
+- Solo PNG y JPEG, detectados por el contenido. No se usan la extensión, el MIME del cliente ni el tamaño declarado.
+- Archivo de 10 MiB como máximo; body multipart completo de 11 MiB como máximo.
+- Cada lado entre 64 y 4096 px, y 12 000 000 píxeles como máximo. La imagen se decodifica completa para validarla.
+- Estos límites no garantizan que la inferencia OCR no se quede sin memoria.
+
+Respuestas:
+
+| Código | Caso |
+| --- | --- |
+| 201 | Guardado. `Location: /api/v1/documents/<id>`, body con los metadatos (`state: ready`). |
+| 400 | No es multipart, falta el campo `file` o el multipart está mal formado. |
+| 408 | El cliente canceló o la lectura excedió el plazo (2 min por solicitud de subida). |
+| 413 | `file too large` (archivo) o `request body too large` (body completo). |
+| 415 | No es PNG ni JPEG. |
+| 422 | Imagen corrupta o dimensiones fuera de rango. |
+| 500 | No se pudieron guardar los metadatos (incluye `id` si el documento llegó a crearse). |
+| 502 | `document upload failed` (rechazo definitivo, documento `failed`) o `document upload outcome unknown` (resultado ambiguo, documento `uploading`); ambos incluyen `id`. |
+| 503 | Almacenamiento no configurado. |
+
+Los mensajes de error son fijos: los detalles de S3 y SQLite solo van al log del coordinador.
+
+## `GET /api/v1/documents/:id`
+
+Devuelve `id`, `original_name` (saneado), `content_type`, `size_bytes`, `sha256`, `width`,
+`height`, `state`, `error` (si `failed`), `created_at` y `updated_at`. No expone la object key.
+Un id inexistente o que no es UUID responde 404.
+
+## Estados y reconciliación
+
+1. Se valida la imagen en un archivo temporal privado (`0600`), calculando el SHA-256 al escribirlo.
+2. Se crea el documento `uploading` con su object key `documents/<id>/original`. Si falla, no se sube nada.
+3. Se sube el archivo temporal (rebobinable: el SDK puede reintentar).
+4. Se marca `ready` tras confirmar el Put. Ante un rechazo definitivo del almacenamiento (HTTP 4xx) se marca `failed`.
+5. El archivo temporal se borra siempre al terminar la solicitud.
+
+Ninguna transacción de SQLite queda abierta durante la subida. Un documento que queda en
+`uploading` después de su solicitud tiene un resultado desconocido (timeout, red, 5xx,
+cancelación, o Put confirmado pero sin poder marcarlo `ready`). Conserva `object_key`, `sha256`
+y `size_bytes` para reconciliarlo; el coordinador registra esos casos en el log. La
+reconciliación no es automática.

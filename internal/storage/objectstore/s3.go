@@ -139,16 +139,26 @@ func classify(operation, key string, err error) error {
 		}
 	}
 	var respErr *awshttp.ResponseError
-	if sentinel == nil && errors.As(err, &respErr) {
-		switch respErr.HTTPStatusCode() {
-		case 404:
-			sentinel = ErrObjectNotFound
-		case 403:
-			sentinel = ErrAccessDenied
+	rejected := false
+	if errors.As(err, &respErr) {
+		status := respErr.HTTPStatusCode()
+		rejected = status >= 400 && status < 500
+		if sentinel == nil {
+			switch status {
+			case 404:
+				sentinel = ErrObjectNotFound
+			case 403:
+				sentinel = ErrAccessDenied
+			}
 		}
 	}
-	if sentinel != nil {
+	switch {
+	case sentinel != nil && rejected:
+		return fmt.Errorf("objectstore: %s %q: %w: %w: %w", operation, key, sentinel, ErrRejected, err)
+	case sentinel != nil:
 		return fmt.Errorf("objectstore: %s %q: %w: %w", operation, key, sentinel, err)
+	case rejected:
+		return fmt.Errorf("objectstore: %s %q: %w: %w", operation, key, ErrRejected, err)
 	}
 	return fmt.Errorf("objectstore: %s %q: %w", operation, key, err)
 }
