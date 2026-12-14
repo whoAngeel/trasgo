@@ -1,0 +1,30 @@
+[project]
+name = "ocr-paddleocr-vl-lab"
+version = "0.1.0"
+description = "Isolated validation lab for PaddleOCR-VL-1.8 on a local CUDA GPU (not integrated with the worker runtime)."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    # Native PaddlePaddle backend, CUDA 13.0 build from the explicit index below.
+    # Fallback pin (the version PaddleOCR-VL docs were tested with): 3.2.1, also on the cu130 index.
+    "paddlepaddle-gpu==3.4.0",
+    "paddleocr[doc-parser]>=3.8.0,<3.9.0",
+    "safetensors>=0.7.0",
+    # Used only by prepare_models.py (explicit download step).
+    "huggingface-hub>=0.34",
+    "pillow>=11",
+]
+
+
+[tool.uv]
+package = false
+# paddlepaddle-gpu cu130 wheels exist only for Linux x86_64 (and Windows); this lab targets Linux.
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+
+[[tool.uv.index]]
+name = "paddle-cu130"
+url = "https://www.paddlepaddle.org.cn/packages/stable/cu130/"
+explicit = true
+
+[tool.uv.sources]
+paddlepaddle-gpu = { index = "paddle-cu130" }
+

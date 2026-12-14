@@ -54,3 +54,9 @@ data/
 # Python runtime (uv)
 runtime/python/.venv/
 __pycache__/
+
+# OCR lab (labs/ocr/paddleocr-vl): weights, venv, results and PaddleX cache stay local
+labs/ocr/paddleocr-vl/models/
+labs/ocr/paddleocr-vl/.venv/
+labs/ocr/paddleocr-vl/results/
+labs/ocr/paddleocr-vl/.paddlex/

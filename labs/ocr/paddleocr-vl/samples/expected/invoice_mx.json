@@ -1,0 +1,121 @@
+{
+  "sample": "invoice_mx",
+  "file": "invoice_mx.png",
+  "width": 1240,
+  "height": 1754,
+  "description": "Synthetic Mexican CFDI-like invoice; all parties and ids are fictitious.",
+  "has_text": true,
+  "lines": [
+    "FACTURA CFDI 4.0 - EJEMPLO SINTÉTICO SIN VALIDEZ FISCAL",
+    "Serie: A   Folio: A-000123",
+    "Fecha de emisión: 2026-11-28",
+    "Folio fiscal (UUID): 00000000-0000-4000-8000-000000000123",
+    "Emisor: Comercializadora Ficticia del Norte S.A. de C.V.",
+    "RFC emisor: XAXX010101000",
+    "Régimen fiscal: 601 General de Ley Personas Morales",
+    "Receptor: Cliente Público en General de Ejemplo",
+    "RFC receptor: XEXX010101000",
+    "Uso CFDI: G03   Lugar de expedición: 64000",
+    "Cantidad Clave Descripción Precio unitario Importe",
+    "2 43211503 Computadora portátil de demostración $12,499.00 $24,998.00",
+    "5 44121618 Engrapadora metálica $189.50 $947.50",
+    "10 14111507 Paquete de hojas tamaño carta $95.00 $950.00",
+    "1 81112501 Servicio de instalación y configuración $1,850.00 $1,850.00",
+    "Subtotal: $28,745.50",
+    "IVA 16%: $4,599.28",
+    "Total: $33,344.78 MXN",
+    "Importe con letra: TREINTA Y TRES MIL TRESCIENTOS CUARENTA Y CUATRO PESOS 78/100 M.N.",
+    "Forma de pago: 03 Transferencia electrónica de fondos",
+    "Método de pago: PUE Pago en una sola exhibición",
+    "Moneda: MXN"
+  ],
+  "key_fields": {
+    "dates": [
+      "2026-11-28"
+    ],
+    "amounts": [
+      "$12,499.00",
+      "$189.50",
+      "$95.00",
+      "$1,850.00",
+      "$24,998.00",
+      "$947.50",
+      "$950.00",
+      "$1,850.00",
+      "$28,745.50",
+      "$4,599.28",
+      "$33,344.78"
+    ],
+    "identifiers": [
+      "A-000123",
+      "XAXX010101000",
+      "XEXX010101000",
+      "00000000-0000-4000-8000-000000000123",
+      "G03",
+      "64000",
+      "43211503",
+      "44121618",
+      "14111507",
+      "81112501"
+    ]
+  },
+  "accented_words": [
+    "SINTÉTICO",
+    "emisión",
+    "Régimen",
+    "Público",
+    "expedición",
+    "Descripción",
+    "portátil",
+    "demostración",
+    "metálica",
+    "tamaño",
+    "instalación",
+    "configuración",
+    "electrónica",
+    "Método",
+    "exhibición"
+  ],
+  "tables": [
+    {
+      "name": "conceptos",
+      "header": [
+        "Cantidad",
+        "Clave",
+        "Descripción",
+        "Precio unitario",
+        "Importe"
+      ],
+      "rows": [
+        [
+          "2",
+          "43211503",
+          "Computadora portátil de demostración",
+          "$12,499.00",
+          "$24,998.00"
+        ],
+        [
+          "5",
+          "44121618",
+          "Engrapadora metálica",
+          "$189.50",
+          "$947.50"
+        ],
+        [
+          "10",
+          "14111507",
+          "Paquete de hojas tamaño carta",
+          "$95.00",
+          "$950.00"
+        ],
+        [
+          "1",
+          "81112501",
+          "Servicio de instalación y configuración",
+          "$1,850.00",
+          "$1,850.00"
+        ]
+      ]
+    }
+  ]
+}
