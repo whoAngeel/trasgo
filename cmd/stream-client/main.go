@@ -14,6 +14,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/whoAngeel/worker/gen/worker/v1"
+	"github.com/whoAngeel/worker/internal/executor"
 )
 
 func runHeatbeat(
@@ -84,6 +85,19 @@ func register(
 	return client.RegisterWorker(rpcCtx, req)
 }
 
+// registrationRequest construye el registro del worker. Las capacidades
+// anunciadas son exactamente las que el router puede ejecutar.
+func registrationRequest(router *executor.Router) *pb.RegisterWorkerRequest {
+	return &pb.RegisterWorkerRequest{
+		WorkerId:     "desktop-01",
+		Hostname:     "desktop",
+		GpuModel:     "RTX 4070",
+		VramBytes:    12 * 1024 * 1024 * 1024, // 12GB
+		Capabilities: router.Capabilities(),
+		State:        pb.WorkerState_WORKER_STATE_IDLE,
+	}
+}
+
 func main() {
 	conn, err := grpc.NewClient(
 		"localhost:50051",
@@ -108,14 +122,7 @@ func main() {
 		log.Fatalf("executor setup failed: %v", err)
 	}
 
-	req := &pb.RegisterWorkerRequest{
-		WorkerId:     "desktop-01",
-		Hostname:     "desktop",
-		GpuModel:     "RTX 4070",
-		VramBytes:    12 * 1024 * 1024 * 1024, // 12GB
-		Capabilities: announcedCapabilities(router.Capabilities()),
-		State:        pb.WorkerState_WORKER_STATE_IDLE,
-	}
+	req := registrationRequest(router)
 
 	if err := runWorker(ctx, client, req, router); err != nil {
 		if ctx.Err() == nil {

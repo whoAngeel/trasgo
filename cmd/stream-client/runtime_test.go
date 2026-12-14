@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -80,14 +81,44 @@ func TestNewRouterFailsWhenProbeFails(t *testing.T) {
 	}
 }
 
-func TestAnnouncedCapabilities(t *testing.T) {
-	got := announcedCapabilities([]string{"simulation", "matmul"})
-	want := []string{"ocr", "simulation", "object_detection", "matmul"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("announcedCapabilities() = %v, want %v", got, want)
+// fakeRuntime escribe un intérprete falso que responde a la sonda de
+// arranque con una respuesta válida del protocolo v1.
+func fakeRuntime(t *testing.T) string {
+	t.Helper()
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("sh not found")
 	}
-	got = announcedCapabilities([]string{"simulation"})
-	if !reflect.DeepEqual(got, []string{"ocr", "simulation", "object_detection"}) {
-		t.Fatalf("announcedCapabilities() without matmul = %v", got)
+	path := filepath.Join(t.TempDir(), "python")
+	script := "#!" + sh + "\ncat >/dev/null\necho '{\"version\": 1, \"ok\": true, \"result\": \"probe ok\"}'\n"
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestRegistrationWithoutPythonAnnouncesSimulationOnly(t *testing.T) {
+	router, err := newRouter(context.Background(), env(nil))
+	if err != nil {
+		t.Fatalf("newRouter() error = %v", err)
+	}
+	got := registrationRequest(router).GetCapabilities()
+	if !reflect.DeepEqual(got, []string{"simulation"}) {
+		t.Fatalf("Capabilities = %v, want [simulation]", got)
+	}
+}
+
+func TestRegistrationWithValidatedRuntimeAnnouncesSimulationAndMatmul(t *testing.T) {
+	router, err := newRouter(context.Background(), env(map[string]string{
+		envPython:     fakeRuntime(t),
+		envRuntimeDir: t.TempDir(),
+		envDevice:     "cpu",
+	}))
+	if err != nil {
+		t.Fatalf("newRouter() error = %v", err)
+	}
+	got := registrationRequest(router).GetCapabilities()
+	if !reflect.DeepEqual(got, []string{"simulation", "matmul"}) {
+		t.Fatalf("Capabilities = %v, want [simulation matmul]", got)
 	}
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"slices"
 	"strings"
 	"time"
 
@@ -26,14 +25,6 @@ const (
 	probeTimeout = 2 * time.Minute
 	probeInput   = `{"size": 64}`
 )
-
-// baseCapabilities son las capacidades que el worker anunciaba antes del
-// runtime Python. Se conservan para no cambiar ese comportamiento.
-var baseCapabilities = []string{
-	"ocr",
-	"simulation", // todo: delete
-	"object_detection",
-}
 
 // loadPythonConfig lee la configuración del runtime. Devuelve nil si el
 // runtime no está habilitado.
@@ -91,16 +82,4 @@ func newRouter(ctx context.Context, getenv func(string) string) (*executor.Route
 	log.Printf("python runtime ready: %s", output)
 
 	return executor.NewRouter(python), nil
-}
-
-// announcedCapabilities combina las capacidades heredadas con las que el
-// router puede ejecutar, sin duplicados.
-func announcedCapabilities(routerCapabilities []string) []string {
-	capabilities := slices.Clone(baseCapabilities)
-	for _, capability := range routerCapabilities {
-		if !slices.Contains(capabilities, capability) {
-			capabilities = append(capabilities, capability)
-		}
-	}
-	return capabilities
 }
