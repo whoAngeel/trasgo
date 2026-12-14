@@ -84,6 +84,22 @@ func register(
 	return client.RegisterWorker(rpcCtx, req)
 }
 
+// registrationRequest construye el registro del cliente de diagnóstico.
+//
+// Este cliente solo registra y envía heartbeats; no adquiere ni ejecuta jobs.
+// Por eso no anuncia capacidades (el coordinador nunca le concede un job) y
+// usa un ID propio: el registro por ID reemplaza la entrada existente, y
+// reutilizar el del worker real ("desktop-01") pisaría sus capacidades.
+func registrationRequest() *pb.RegisterWorkerRequest {
+	return &pb.RegisterWorkerRequest{
+		WorkerId:  "diagnostic-client",
+		Hostname:  "desktop",
+		GpuModel:  "RTX 4070",
+		VramBytes: 12 * 1024 * 1024 * 1024, // 12GB
+		State:     pb.WorkerState_WORKER_STATE_IDLE,
+	}
+}
+
 func main() {
 	conn, err := grpc.NewClient(
 		"localhost:50051",
@@ -108,18 +124,7 @@ func main() {
 	// 	cancel()
 	// }()
 
-	req := &pb.RegisterWorkerRequest{
-		WorkerId:  "desktop-01",
-		Hostname:  "desktop",
-		GpuModel:  "RTX 4070",
-		VramBytes: 12 * 1024 * 1024 * 1024, // 12GB
-		Capabilities: []string{
-			"ocr",
-			"object_detection",
-			"simulation",
-		},
-		State: pb.WorkerState_WORKER_STATE_IDLE,
-	}
+	req := registrationRequest()
 
 	registered, err := register(ctx, client, req)
 	if err != nil {
