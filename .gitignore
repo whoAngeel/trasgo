@@ -64,3 +64,7 @@ labs/ocr/paddleocr-vl/.paddlex/
 # PaddleOCR runtime: weights and venv stay local
 runtime/paddleocr/models/
 runtime/paddleocr/.venv/
+
+# Local environment files (credentials) never go to git
+.env
+.env.*
