@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -120,5 +121,138 @@ func TestRegistrationWithValidatedRuntimeAnnouncesSimulationAndMatmul(t *testing
 	got := registrationRequest(router).GetCapabilities()
 	if !reflect.DeepEqual(got, []string{"simulation", "matmul"}) {
 		t.Fatalf("Capabilities = %v, want [simulation matmul]", got)
+	}
+}
+
+// fakeOCRRuntime escribe un intérprete falso que responde a la sonda OCR
+// con el resultado indicado (un string JSON dentro de la respuesta v1).
+func fakeOCRRuntime(t *testing.T, result string) string {
+	t.Helper()
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("sh not found")
+	}
+	encoded, err := json.Marshal(map[string]any{"version": 1, "ok": true, "result": result})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "python")
+	script := "#!" + sh + "\ncat >/dev/null\ncat <<'JSON'\n" + string(encoded) + "\nJSON\n"
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+const validOCRProbe = `{"device": {"id": "gpu:0", "name": "Fake GPU"}, "markdown": "# FACTURA", "regions": [{"order": 1}]}`
+
+func TestLoadOCRConfig(t *testing.T) {
+	config, err := loadOCRConfig(env(nil))
+	if err != nil || config != nil {
+		t.Fatalf("loadOCRConfig() unset = %+v, %v; want nil, nil", config, err)
+	}
+	config, err = loadOCRConfig(env(map[string]string{
+		envOCRPython:     "/opt/trasgo/runtime/paddleocr/.venv/bin/python",
+		envOCRRuntimeDir: "/opt/trasgo/runtime/paddleocr",
+	}))
+	if err != nil {
+		t.Fatalf("loadOCRConfig() error = %v", err)
+	}
+	if !reflect.DeepEqual(config.Args, []string{"-m", "ocr_runtime.runner"}) || config.Dir != "/opt/trasgo/runtime/paddleocr" {
+		t.Fatalf("config = %+v", config)
+	}
+}
+
+func TestLoadOCRConfigRejectsIncompleteSettings(t *testing.T) {
+	for name, values := range map[string]map[string]string{
+		"missing runtime dir": {envOCRPython: "/p/python"},
+		"missing python":      {envOCRRuntimeDir: "/p"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := loadOCRConfig(env(values)); err == nil {
+				t.Fatal("loadOCRConfig() error = nil, want error")
+			}
+			if _, err := newRouter(context.Background(), env(values)); err == nil {
+				t.Fatal("newRouter() error = nil, want error")
+			}
+		})
+	}
+}
+
+func TestNewRouterRejectsRelativeOCRPaths(t *testing.T) {
+	_, err := newRouter(context.Background(), env(map[string]string{
+		envOCRPython:     "runtime/paddleocr/.venv/bin/python",
+		envOCRRuntimeDir: "runtime/paddleocr",
+	}))
+	if err == nil || !strings.Contains(err.Error(), "absolute path") {
+		t.Fatalf("newRouter() error = %v, want absolute path error", err)
+	}
+}
+
+// A configured OCR runtime that fails the startup probe stops the worker
+// before it registers or consumes jobs.
+func TestNewRouterFailsWhenOCRProbeFails(t *testing.T) {
+	falseBin, err := exec.LookPath("false")
+	if err != nil {
+		t.Skip("false not found")
+	}
+	cases := map[string]string{
+		"process fails":   falseBin,
+		"cpu result":      fakeOCRRuntime(t, `{"device": {"id": "cpu"}, "markdown": "x", "regions": [{}]}`),
+		"empty markdown":  fakeOCRRuntime(t, `{"device": {"id": "gpu:0"}, "markdown": "", "regions": [{}]}`),
+		"no regions":      fakeOCRRuntime(t, `{"device": {"id": "gpu:0"}, "markdown": "x", "regions": []}`),
+		"result not JSON": fakeOCRRuntime(t, "probe ok"),
+	}
+	for name, python := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := newRouter(context.Background(), env(map[string]string{
+				envOCRPython:     python,
+				envOCRRuntimeDir: t.TempDir(),
+			}))
+			if err == nil || !strings.Contains(err.Error(), "ocr runtime unavailable") {
+				t.Fatalf("newRouter() error = %v, want OCR probe failure", err)
+			}
+		})
+	}
+}
+
+func TestRegistrationAnnouncesValidatedRuntimes(t *testing.T) {
+	cases := map[string]struct {
+		values map[string]string
+		want   []string
+	}{
+		"ocr only": {
+			values: map[string]string{envOCRPython: fakeOCRRuntime(t, validOCRProbe), envOCRRuntimeDir: t.TempDir()},
+			want:   []string{"simulation", "ocr"},
+		},
+		"matmul and ocr": {
+			values: map[string]string{
+				envPython: fakeRuntime(t), envRuntimeDir: t.TempDir(), envDevice: "cpu",
+				envOCRPython: fakeOCRRuntime(t, validOCRProbe), envOCRRuntimeDir: t.TempDir(),
+			},
+			want: []string{"simulation", "matmul", "ocr"},
+		},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			router, err := newRouter(context.Background(), env(c.values))
+			if err != nil {
+				t.Fatalf("newRouter() error = %v", err)
+			}
+			if got := registrationRequest(router).GetCapabilities(); !reflect.DeepEqual(got, c.want) {
+				t.Fatalf("Capabilities = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// A failing OCR runtime must not let the worker start with matmul only.
+func TestNewRouterFailsWhenOCRFailsEvenIfMatmulIsReady(t *testing.T) {
+	_, err := newRouter(context.Background(), env(map[string]string{
+		envPython: fakeRuntime(t), envRuntimeDir: t.TempDir(), envDevice: "cpu",
+		envOCRPython: fakeOCRRuntime(t, "not json"), envOCRRuntimeDir: t.TempDir(),
+	}))
+	if err == nil || !strings.Contains(err.Error(), "ocr runtime unavailable") {
+		t.Fatalf("newRouter() error = %v, want OCR probe failure", err)
 	}
 }

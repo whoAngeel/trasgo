@@ -58,7 +58,7 @@ func TestSupervisorRenewsWhilePythonRuns(t *testing.T) {
 	client := &supervisorClient{}
 	msg := &supervisorMsg{}
 	c := newSupervisorTestConsumer(client)
-	c.executor = executor.NewRouter(pythonRuntime(t, respondAfterDelay))
+	c.executor = executor.NewRouter(pythonRuntime(t, respondAfterDelay), nil)
 
 	if err := c.executeGranted(context.Background(), msg, matmulGrantedResponse("job-1")); err != nil {
 		t.Fatalf("executeGranted() error = %v", err)
@@ -101,7 +101,7 @@ time.sleep(30)
 	msg := &supervisorMsg{}
 	c := newSupervisorTestConsumer(client)
 	c.config.LeaseRenewInterval = 100 * time.Millisecond
-	c.executor = executor.NewRouter(runtime)
+	c.executor = executor.NewRouter(runtime, nil)
 
 	started := time.Now()
 	err = c.executeGranted(context.Background(), msg, matmulGrantedResponse("job-1"))
@@ -141,7 +141,7 @@ func TestSupervisorPythonFailuresAreTerminal(t *testing.T) {
 			client := &supervisorClient{}
 			msg := &supervisorMsg{}
 			c := newSupervisorTestConsumer(client)
-			c.executor = executor.NewRouter(pythonRuntime(t, script))
+			c.executor = executor.NewRouter(pythonRuntime(t, script), nil)
 
 			if err := c.executeGranted(context.Background(), msg, matmulGrantedResponse("job-1")); err != nil {
 				t.Fatalf("executeGranted() error = %v", err)

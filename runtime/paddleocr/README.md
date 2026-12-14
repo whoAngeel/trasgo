@@ -2,8 +2,7 @@
 
 One-shot OCR runtime speaking the worker IPC protocol v1. PaddleOCR-VL-1.8 with the native
 Paddle backend, on the GPU only. Separate from `runtime/python` (torch cu132): this project
-uses `paddlepaddle-gpu==3.4.0` (cu130) and cannot share that environment. Not wired into the
-Go worker yet, and `ocr` is not enabled in the coordinator.
+uses `paddlepaddle-gpu==3.4.0` (cu130) and cannot share that environment.
 
 ## Setup (Linux + NVIDIA, driver R580+)
 
@@ -62,6 +61,21 @@ produce one. A response larger than the 1 MiB stdout limit of the Go executor is
 an explicit `operation_failed` error, never truncated.
 
 `metrics.child_processes` lists the names of descendant processes seen during inference.
+
+## Running it from the worker
+
+`cmd/stream-client` enables this runtime independently of the PyTorch one:
+
+| Variable | Meaning |
+|---|---|
+| `WORKER_OCR_PYTHON` | absolute path of `runtime/paddleocr/.venv/bin/python` |
+| `WORKER_OCR_RUNTIME_DIR` | absolute path of `runtime/paddleocr` |
+
+Both must be set together. At startup the worker runs `ocr` on `invoice_mx` (3 min timeout)
+and checks the result reports a GPU device, non-empty markdown and regions; on failure it
+exits before registering or consuming jobs. Only then is `ocr` announced. The coordinator
+accepts `ocr` jobs only when enabled explicitly:
+`COORDINATOR_ENABLED_JOB_TYPES=simulation,matmul,ocr` (the default stays `simulation,matmul`).
 
 ## Tests
 

@@ -8,20 +8,23 @@ import (
 const (
 	TaskTypeSimulation = "simulation"
 	TaskTypeMatmul     = "matmul"
+	TaskTypeOCR        = "ocr"
 )
 
 // Router dispatches tasks by type: simulation runs in Go, matmul runs in the
-// Python runtime when one is configured. Every other type fails with
-// ErrUnsupportedTask.
+// PyTorch runtime and ocr in the PaddleOCR runtime, each when configured.
+// Every other type fails with ErrUnsupportedTask.
 type Router struct {
 	simulation *Executor
 	python     *PythonExecutor
+	ocr        *PythonExecutor
 }
 
-// NewRouter builds a router. A nil python disables matmul, so a worker
-// without the Python runtime keeps running simulation jobs.
-func NewRouter(python *PythonExecutor) *Router {
-	return &Router{simulation: New(), python: python}
+// NewRouter builds a router. A nil python disables matmul and a nil ocr
+// disables ocr, so a worker without those runtimes keeps running simulation
+// jobs.
+func NewRouter(python, ocr *PythonExecutor) *Router {
+	return &Router{simulation: New(), python: python, ocr: ocr}
 }
 
 func (r *Router) Execute(ctx context.Context, task Task, progress ProgressFunc) (string, error) {
@@ -33,6 +36,12 @@ func (r *Router) Execute(ctx context.Context, task Task, progress ProgressFunc) 
 			return "", fmt.Errorf("%w: %s requires the Python runtime, which is not configured", ErrUnsupportedTask, task.Type)
 		}
 		return r.python.Execute(ctx, task, progress)
+	case TaskTypeOCR:
+		if r.ocr == nil {
+			// Same text the worker stored for ocr before the OCR runtime existed.
+			return r.simulation.Execute(ctx, task, progress)
+		}
+		return r.ocr.Execute(ctx, task, progress)
 	default:
 		// The Go executor rejects unknown types with ErrUnsupportedTask,
 		// keeping the error text the worker stored before the router.
@@ -45,6 +54,9 @@ func (r *Router) Capabilities() []string {
 	capabilities := []string{TaskTypeSimulation}
 	if r.python != nil {
 		capabilities = append(capabilities, TaskTypeMatmul)
+	}
+	if r.ocr != nil {
+		capabilities = append(capabilities, TaskTypeOCR)
 	}
 	return capabilities
 }
