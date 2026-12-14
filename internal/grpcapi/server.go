@@ -30,9 +30,12 @@ func (c Config) Validate() error {
 type Server struct {
 	pb.UnimplementedWorkerServiceServer
 
-	jobs    job.Repository
-	workers *worker.Registry
-	config  Config
+	jobs      job.Repository
+	workers   *worker.Registry
+	config    Config
+	documents DocumentSource
+	presigner Presigner
+	now       func() time.Time
 }
 
 func New(
@@ -48,5 +51,16 @@ func New(
 		jobs:    jobs,
 		workers: workers,
 		config:  config,
+		now:     time.Now,
 	}
+}
+
+// EnableDocumentAccess wires the document read path used by
+// GetDocumentAccess. Without it the RPC answers Unavailable.
+func (s *Server) EnableDocumentAccess(
+	source DocumentSource,
+	presigner Presigner,
+) {
+	s.documents = source
+	s.presigner = presigner
 }

@@ -25,6 +25,8 @@ service WorkerService {
 
   rpc FailJob(FailJobRequest) returns (FailJobResponse);
 
+  rpc GetDocumentAccess(GetDocumentAccessRequest) returns (GetDocumentAccessResponse);
+
 }
 
 message PingRequest {
@@ -197,4 +199,18 @@ message FailJobRequest {
 
 message FailJobResponse {
     string job_id = 1;
+}
+
+message GetDocumentAccessRequest {
+    string job_id = 1;
+    LeaseRef lease = 2;
+}
+
+message GetDocumentAccessResponse {
+    string document_id = 1;
+    string download_url = 2;
+    int64 size_bytes = 3;
+    string sha256 = 4;
+    string content_type = 5;
+    int64 expires_at_unix_ms = 6;
 }

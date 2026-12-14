@@ -338,6 +338,12 @@ func run() error {
 		LeaseTTL:  jobLeaseTTL,
 	})
 
+	// Sin almacenamiento de objetos el RPC de acceso a documentos responde
+	// Unavailable; el resto de RPC siguen igual.
+	if presigner, ok := objects.(grpcapi.Presigner); ok {
+		api.EnableDocumentAccess(repository, presigner)
+	}
+
 	pb.RegisterWorkerServiceServer(server, &workerServer{
 		Server:   api,
 		registry: registry,

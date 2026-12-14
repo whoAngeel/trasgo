@@ -75,3 +75,27 @@ Ninguna transacción de SQLite queda abierta durante la subida. Un documento que
 o Put confirmado pero sin poder marcarlo `ready`). Conserva `object_key`, `sha256`
 y `size_bytes` para reconciliarlo; el coordinador registra esos casos en el log. La
 reconciliación no es automática.
+
+## Acceso de workers (GetDocumentAccess)
+
+El RPC `GetDocumentAccess` recibe `job_id` y el `lease` vigente del worker. No acepta
+identificador de documento, object key ni URL: el coordinador toma el documento de la
+referencia persistida en el job.
+
+La URL prefirmada se emite con un TTL de `min(60 s, lease restante)` truncado a segundos.
+Si al lease le quedan menos de 5 s, la solicitud se rechaza.
+
+Errores:
+
+- `InvalidArgument`: falta `job_id` o el lease está mal formado.
+- `NotFound`: el job no existe.
+- `PermissionDenied`: el worker o el token del lease no coinciden con el job.
+- `FailedPrecondition`: el job no está en ejecución, no tiene documento, el documento no
+  está `ready`, el intento es obsoleto, el lease expiró o expira demasiado pronto.
+- `Unavailable`: S3 no está configurado o el prefirmado falló.
+
+Una URL ya emitida no se puede revocar antes de expirar. El lease no sustituye la
+autenticación del worker: gRPC todavía no autentica workers. Las URLs, sus firmas y los
+tokens de lease nunca se registran en el log.
+
+OCR documental sigue deshabilitado por defecto.
