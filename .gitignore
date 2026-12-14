@@ -60,3 +60,7 @@ labs/ocr/paddleocr-vl/models/
 labs/ocr/paddleocr-vl/.venv/
 labs/ocr/paddleocr-vl/results/
 labs/ocr/paddleocr-vl/.paddlex/
+
+# PaddleOCR runtime: weights and venv stay local
+runtime/paddleocr/models/
+runtime/paddleocr/.venv/

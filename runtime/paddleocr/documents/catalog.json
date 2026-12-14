@@ -1,0 +1,6 @@
+{
+  "invoice_mx": {
+    "file": "invoice_mx.png",
+    "description": "Synthetic Mexican CFDI invoice, no real data"
+  }
+}
