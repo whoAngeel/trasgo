@@ -10,13 +10,20 @@ import (
 
 func migrateTo(t *testing.T, db *sql.DB, version int64) {
 	t.Helper()
-	goose.SetBaseFS(migrationsFS)
-	if err := goose.SetDialect("sqlite3"); err != nil {
-		t.Fatalf("set dialect: %v", err)
-	}
-	if err := goose.UpToContext(context.Background(), db, "migrations", version); err != nil {
+	if err := runMigrations(context.Background(), db, func(ctx context.Context, p *goose.Provider) error {
+		_, err := p.UpTo(ctx, version)
+		return err
+	}); err != nil {
 		t.Fatalf("migrate up to %d: %v", version, err)
 	}
+}
+
+// migrateDownTo goes through the same foreign_keys handling as Migrate.
+func migrateDownTo(db *sql.DB, version int64) error {
+	return runMigrations(context.Background(), db, func(ctx context.Context, p *goose.Provider) error {
+		_, err := p.DownTo(ctx, version)
+		return err
+	})
 }
 
 func insertJob(db *sql.DB, id, jobType string) error {
@@ -150,7 +157,7 @@ func TestMigrationAddMatmulDown(t *testing.T) {
 	}
 	insertOutbox(t, db, "evt-1", "job-sim")
 
-	if err := goose.DownToContext(context.Background(), db, "migrations", 2); err != nil {
+	if err := migrateDownTo(db, 2); err != nil {
 		t.Fatalf("migrate down to 2: %v", err)
 	}
 	assertNoForeignKeyViolations(t, db)
