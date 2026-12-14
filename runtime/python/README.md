@@ -51,6 +51,14 @@ At startup the worker runs a `{"size": 64}` matmul through the runtime. If it fa
 worker exits instead of announcing `matmul`. Each job then runs
 `$WORKER_PYTHON -m worker_runtime.runner` in `WORKER_RUNTIME_DIR`, in its own process group.
 
+The own process group keeps Ctrl+C away from the runtime: the worker stops it on shutdown
+(SIGTERM, then SIGKILL after the grace period). If the worker itself is killed with SIGKILL or
+crashes, on Linux the kernel sends SIGKILL to the runtime (parent death signal), so it does not
+keep running and holding the GPU. Linux sends that signal when the *thread* that started the
+runtime exits, so the executor keeps that thread locked until the runtime has been waited for.
+Only the runtime process is covered, not processes it starts (`runner.py` starts none); the
+interrupted job is recovered by lease expiry and redelivery. Other systems have no such signal.
+
 ### Error handling under the current consumer policy
 
 | Executor outcome | Supervisor action |

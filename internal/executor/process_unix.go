@@ -1,4 +1,4 @@
-//go:build unix
+//go:build unix && !linux
 
 package executor
 
@@ -22,3 +22,6 @@ func configureTermination(cmd *exec.Cmd) {
 		return cmd.Process.Signal(syscall.SIGTERM)
 	}
 }
+
+// pinThreadToRuntime is only needed with a parent death signal (Linux).
+func pinThreadToRuntime() (unpin func()) { return func() {} }

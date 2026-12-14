@@ -156,6 +156,10 @@ func (e *PythonExecutor) Execute(ctx context.Context, task Task, _ ProgressFunc)
 	cmd.WaitDelay = e.config.TerminateGrace
 	configureTermination(cmd)
 
+	// The thread that starts the runtime must outlive it (Linux parent
+	// death signal); Start and Wait both run while it is pinned.
+	unpin := pinThreadToRuntime()
+	defer unpin()
 	if err := cmd.Start(); err != nil {
 		// A cancellation racing with the start is an interruption, not a
 		// process failure.

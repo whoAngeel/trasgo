@@ -26,6 +26,9 @@ const (
 	helperExitEnv     = "EXECUTOR_TEST_EXIT"
 	helperStderrEnv   = "EXECUTOR_TEST_STDERR"
 	helperPIDFileEnv  = "EXECUTOR_TEST_PID_FILE"
+	// helperChildPIDFileEnv tells a "go-parent" helper where its own runtime
+	// child must write its PID.
+	helperChildPIDFileEnv = "EXECUTOR_TEST_CHILD_PID_FILE"
 )
 
 func TestMain(m *testing.M) {
@@ -56,6 +59,15 @@ func runHelper(mode string) int {
 	case "sleep":
 		time.Sleep(time.Minute)
 		return 0
+	case "slow-respond":
+		// Answers like "respond" after a delay, so the task is still running
+		// while the test disturbs the worker process.
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		time.Sleep(time.Second)
+		fmt.Print(`{"version":1,"ok":true,"result":"done"}` + "\n")
+		return 0
+	case "go-parent":
+		return runGoParent()
 	case "print-pgid":
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		fmt.Printf(`{"version":1,"ok":true,"result":"%d"}`+"\n", helperProcessGroup())
@@ -77,6 +89,29 @@ func runHelper(mode string) int {
 	default:
 		return 99
 	}
+}
+
+// runGoParent plays the Go worker: it runs a "sleep" runtime through a
+// PythonExecutor (the test binary again) and blocks until it is killed.
+func runGoParent() int {
+	binary, err := os.Executable()
+	if err != nil {
+		return 98
+	}
+	exec, err := NewPythonExecutor(PythonConfig{
+		Python: binary,
+		Dir:    os.TempDir(),
+		Args:   []string{"-test.run=^$"},
+		Env: []string{
+			helperModeEnv + "=sleep",
+			helperPIDFileEnv + "=" + os.Getenv(helperChildPIDFileEnv),
+		},
+	})
+	if err != nil {
+		return 98
+	}
+	_, _ = exec.Execute(context.Background(), echoTask, noProgress)
+	return 0
 }
 
 // flood keeps writing even after write errors, like a runtime that ignores
