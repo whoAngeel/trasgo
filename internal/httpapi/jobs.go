@@ -136,6 +136,16 @@ func writeJobError(c *gin.Context, err error) {
 			"error": "invalid job",
 		})
 
+	case errors.Is(err, job.ErrDocumentNotFound):
+		c.JSON(http.StatusUnprocessableEntity, gin.H{
+			"error": "document not found",
+		})
+
+	case errors.Is(err, job.ErrDocumentNotReady):
+		c.JSON(http.StatusConflict, gin.H{
+			"error": "document is not ready",
+		})
+
 	case errors.Is(err, job.ErrAlreadyExists),
 		errors.Is(err, job.ErrInvalidTransition):
 		c.JSON(http.StatusConflict, gin.H{

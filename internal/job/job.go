@@ -1,7 +1,10 @@
 package job
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -47,6 +50,9 @@ type Job struct {
 	Error    string
 	Progress uint32
 
+	// DocumentID links an OCR job to its document. Empty means no document.
+	DocumentID string
+
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
 	StartedAt  time.Time
@@ -68,6 +74,14 @@ var (
 	ErrInvalidTransition = errors.New("invalid job state transition")
 
 	ErrInvalidJob = errors.New("invalid job")
+
+	// ErrDocumentNotFound indica que el documento referenciado por un job
+	// OCR no existe.
+	ErrDocumentNotFound = errors.New("document not found")
+
+	// ErrDocumentNotReady indica que el documento referenciado por un job
+	// OCR no está listo para procesarse.
+	ErrDocumentNotReady = errors.New("document is not ready")
 
 	// ErrInvalidWorkerID indica que el identificador del worker está vacío
 	// o contiene solo espacios.
@@ -159,12 +173,54 @@ func New(jobType Type, input string) (Job, error) {
 
 	now := time.Now()
 
+	documentID := ""
+
+	if jobType == TypeOCR {
+		parsed, err := parseDocumentInput(input)
+		if err != nil {
+			return Job{}, err
+		}
+
+		documentID = parsed
+	}
+
 	return Job{
-		ID:        uuid.NewString(),
-		Type:      jobType,
-		State:     StatePending,
-		Input:     input,
-		CreatedAt: now,
-		UpdatedAt: now,
+		ID:         uuid.NewString(),
+		Type:       jobType,
+		State:      StatePending,
+		Input:      input,
+		DocumentID: documentID,
+		CreatedAt:  now,
+		UpdatedAt:  now,
 	}, nil
+}
+
+// documentInput is the only accepted OCR input shape.
+type documentInput struct {
+	DocumentID string `json:"document_id"`
+}
+
+// parseDocumentInput accepts exactly one JSON object
+// {"document_id":"<canonical lowercase uuid>"}. Paths, URLs, object keys and
+// catalog ids are rejected: they are not document ids.
+func parseDocumentInput(input string) (string, error) {
+	dec := json.NewDecoder(strings.NewReader(input))
+	dec.DisallowUnknownFields()
+
+	var parsed documentInput
+
+	if err := dec.Decode(&parsed); err != nil {
+		return "", fmt.Errorf("%w: ocr input must be a json object", ErrInvalidJob)
+	}
+
+	if err := dec.Decode(new(struct{})); !errors.Is(err, io.EOF) {
+		return "", fmt.Errorf("%w: ocr input has trailing data", ErrInvalidJob)
+	}
+
+	id, err := uuid.Parse(parsed.DocumentID)
+	if err != nil || id.String() != parsed.DocumentID {
+		return "", fmt.Errorf("%w: ocr input needs a canonical document id", ErrInvalidJob)
+	}
+
+	return parsed.DocumentID, nil
 }

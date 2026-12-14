@@ -220,8 +220,24 @@ func TestIncompatibleJobWarnings(t *testing.T) {
 	store := sqlite.NewJobStore(db)
 	ctx := context.Background()
 
+	docID := "8b0f3c1e-1111-4222-8333-944444444444"
+	if _, err := db.Exec(`
+		INSERT INTO documents (
+			id, original_name, object_key, content_type, size_bytes, sha256,
+			width, height, state, created_at, updated_at
+		) VALUES (?, 'factura.png', ?, 'image/png', 1234, ?, 640, 480, 'ready', 1, 1)`,
+		docID, "documents/"+docID+"/original", strings.Repeat("ab", 32),
+	); err != nil {
+		t.Fatalf("insert document: %v", err)
+	}
+
 	for _, typ := range []job.Type{job.TypeOCR, job.TypeOCR, job.TypeSimulation} {
-		j, err := job.New(typ, "demo")
+		input := "demo"
+		if typ == job.TypeOCR {
+			input = `{"document_id":"` + docID + `"}`
+		}
+
+		j, err := job.New(typ, input)
 		if err != nil {
 			t.Fatalf("job.New() error = %v", err)
 		}

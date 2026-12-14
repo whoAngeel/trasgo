@@ -161,10 +161,18 @@ func TestCreateJobUnknownTypeKeepsContract(t *testing.T) {
 func TestCreateJobDefaultAcceptsAllKnownTypes(t *testing.T) {
 	for _, typ := range job.KnownTypes() {
 		t.Run(string(typ), func(t *testing.T) {
-			router, _, _ := newTestRouter(t)
+			repo := job.NewMemoryRepository(job.NewStore())
+			repo.DocumentState = func(string) (string, bool) {
+				return "ready", true
+			}
+			router := New(repo, worker.NewRegistry(), 30*time.Second)
 
-			rec := doRequest(router, http.MethodPost, "/api/v1/jobs",
-				`{"type":"`+string(typ)+`","input":"demo"}`)
+			body := `{"type":"` + string(typ) + `","input":"demo"}`
+			if typ == job.TypeOCR {
+				body = `{"type":"ocr","input":"{\"document_id\":\"8b0f3c1e-1111-4222-8333-944444444444\"}"}`
+			}
+
+			rec := doRequest(router, http.MethodPost, "/api/v1/jobs", body)
 			if rec.Code != http.StatusAccepted {
 				t.Fatalf("status = %d, want %d (body=%s)", rec.Code, http.StatusAccepted, rec.Body.String())
 			}

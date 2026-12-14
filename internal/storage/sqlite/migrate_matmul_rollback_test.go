@@ -9,7 +9,7 @@ import (
 )
 
 // latestSchemaVersion is the version Migrate reaches.
-const latestSchemaVersion = 4
+const latestSchemaVersion = 5
 
 func dbVersion(t *testing.T, db *sql.DB) int64 {
 	t.Helper()
@@ -67,7 +67,8 @@ func assertConnectionClean(t *testing.T, db *sql.DB) {
 }
 
 // dumpTables returns every row of jobs and outbox with Go types, so any
-// change in value or storage class shows up.
+// change in value or storage class shows up. document_id is skipped: the
+// migrations compared here range from version 2, before it existed.
 func dumpTables(t *testing.T, db *sql.DB) string {
 	t.Helper()
 	var b strings.Builder
@@ -80,7 +81,16 @@ func dumpTables(t *testing.T, db *sql.DB) string {
 		if err != nil {
 			t.Fatalf("columns %s: %v", table, err)
 		}
-		fmt.Fprintf(&b, "%s %v\n", table, columns)
+		kept := make([]int, 0, len(columns))
+		names := make([]string, 0, len(columns))
+		for i, name := range columns {
+			if name == "document_id" {
+				continue
+			}
+			kept = append(kept, i)
+			names = append(names, name)
+		}
+		fmt.Fprintf(&b, "%s %v\n", table, names)
 		for rows.Next() {
 			values := make([]any, len(columns))
 			pointers := make([]any, len(columns))
@@ -90,8 +100,8 @@ func dumpTables(t *testing.T, db *sql.DB) string {
 			if err := rows.Scan(pointers...); err != nil {
 				t.Fatalf("scan %s: %v", table, err)
 			}
-			for i, value := range values {
-				fmt.Fprintf(&b, "%s=%T(%#v) ", columns[i], value, value)
+			for _, i := range kept {
+				fmt.Fprintf(&b, "%s=%T(%#v) ", columns[i], values[i], values[i])
 			}
 			b.WriteString("\n")
 		}
@@ -254,6 +264,12 @@ func TestMigrationAddMatmulDownRollsBackWithMatmulJob(t *testing.T) {
 		t.Fatalf("insert matmul job: %v", err)
 	}
 	insertOutbox(t, db, "evt-matmul", "job-matmul")
+
+	// Migration 5 does not depend on job types: undo it first so the failing
+	// step is the matmul rebuild itself.
+	if err := migrateDownTo(db, 4); err != nil {
+		t.Fatalf("migrate down to 4: %v", err)
+	}
 	schemaBefore := jobsTableSQL(t, db)
 	dataBefore := dumpTables(t, db)
 

@@ -35,7 +35,8 @@ const jobColumns = `
 	attempt, lease_token, lease_expires_at, acquire_request_id,
 	receipt_worker_id, receipt_attempt, receipt_token,
 	receipt_outcome, receipt_digest,
-	created_at, updated_at, started_at, finished_at`
+	created_at, updated_at, started_at, finished_at,
+	document_id`
 
 // JobStore implementa job.Repository sobre SQLite.
 type JobStore struct {
@@ -75,11 +76,34 @@ func (s *JobStore) Create(ctx context.Context, j job.Job) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	// The document check shares this immediate transaction with the inserts,
+	// so a document that stops being ready cannot slip in between.
+	if j.DocumentID != "" {
+		var state string
+
+		err := tx.QueryRowContext(
+			ctx,
+			"SELECT state FROM documents WHERE id = ?",
+			j.DocumentID,
+		).Scan(&state)
+		if errors.Is(err, sql.ErrNoRows) {
+			return job.ErrDocumentNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("check job document: %w", err)
+		}
+		if state != "ready" {
+			return job.ErrDocumentNotReady
+		}
+	}
+
+	documentID := sql.NullString{String: j.DocumentID, Valid: j.DocumentID != ""}
+
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO jobs (
 			id, type, input, state, progress, attempt,
-			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			created_at, updated_at, document_id
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		j.ID,
 		string(j.Type),
 		j.Input,
@@ -88,6 +112,7 @@ func (s *JobStore) Create(ctx context.Context, j job.Job) error {
 		int64(j.Attempt),
 		j.CreatedAt.UnixMilli(),
 		j.UpdatedAt.UnixMilli(),
+		documentID,
 	)
 	if err != nil {
 		return translateWriteError(writeOpCreate, err)
@@ -235,6 +260,8 @@ func scanJob(row scanner) (job.Job, error) {
 		updatedAt  int64
 		startedAt  sql.NullInt64
 		finishedAt sql.NullInt64
+
+		documentID sql.NullString
 	)
 
 	err := row.Scan(
@@ -259,6 +286,7 @@ func scanJob(row scanner) (job.Job, error) {
 		&updatedAt,
 		&startedAt,
 		&finishedAt,
+		&documentID,
 	)
 	if err != nil {
 		return job.Job{}, err
@@ -290,6 +318,7 @@ func scanJob(row scanner) (job.Job, error) {
 	j.Attempt = uint64(attempt)
 	j.LeaseToken = leaseToken.String
 	j.AcquireRequestID = requestID.String
+	j.DocumentID = documentID.String
 
 	if leaseExpires.Valid {
 		j.LeaseExpiresAt = time.UnixMilli(leaseExpires.Int64).UTC()

@@ -55,7 +55,12 @@ func TestTryAssign(t *testing.T) {
 func mustNewPendingJob(t *testing.T, typ job.Type, createdAt time.Time) job.Job {
 	t.Helper()
 
-	j, err := job.New(typ, "input")
+	input := "input"
+	if typ == job.TypeOCR {
+		input = `{"document_id":"8b0f3c1e-1111-4222-8333-944444444444"}`
+	}
+
+	j, err := job.New(typ, input)
 	if err != nil {
 		t.Fatalf("job.New() error = %v", err)
 	}

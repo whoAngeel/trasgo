@@ -17,6 +17,17 @@ func ValidateNew(j Job) error {
 		return fmt.Errorf("%w: invalid type", ErrInvalidJob)
 	}
 
+	if j.Type == TypeOCR {
+		if j.DocumentID == "" {
+			return fmt.Errorf("%w: ocr requires a document", ErrInvalidJob)
+		}
+	} else if j.DocumentID != "" {
+		return fmt.Errorf(
+			"%w: document is only valid for ocr jobs",
+			ErrInvalidJob,
+		)
+	}
+
 	if j.ID == "" {
 		return fmt.Errorf("%w: missing id", ErrInvalidJob)
 	}

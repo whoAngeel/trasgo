@@ -6,13 +6,26 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/whoAngeel/worker/internal/document"
 	"github.com/whoAngeel/worker/internal/job"
 )
 
 func createTypedJob(t *testing.T, store *JobStore, typ job.Type) job.Job {
 	t.Helper()
 
-	j, err := job.New(typ, "demo")
+	input := "demo"
+	if typ == job.TypeOCR {
+		doc := sampleDocument(uuid.NewString())
+		doc.State = document.StateReady
+		if err := NewDocumentStore(store.db).Create(context.Background(), doc); err != nil {
+			t.Fatalf("create document: %v", err)
+		}
+		input = `{"document_id":"` + doc.ID + `"}`
+	}
+
+	j, err := job.New(typ, input)
 	if err != nil {
 		t.Fatalf("job.New(%q) error = %v", typ, err)
 	}

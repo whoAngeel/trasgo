@@ -54,6 +54,10 @@ func createStoredJob(
 ) job.Job {
 	t.Helper()
 
+	if jobType == job.TypeOCR {
+		input = `{"document_id":"8b0f3c1e-1111-4222-8333-944444444444"}`
+	}
+
 	j, err := job.New(jobType, input)
 	if err != nil {
 		t.Fatalf("job.New() error = %v", err)

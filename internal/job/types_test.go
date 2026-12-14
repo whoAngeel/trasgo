@@ -20,7 +20,11 @@ func TestKnownTypesMatchDomain(t *testing.T) {
 			t.Errorf("IsKnownType(%q) = false, want true", typ)
 		}
 		// Cada tipo conocido debe ser aceptado por New.
-		if _, err := New(typ, "demo"); err != nil {
+		input := "demo"
+		if typ == TypeOCR {
+			input = `{"document_id":"8b0f3c1e-1111-4222-8333-944444444444"}`
+		}
+		if _, err := New(typ, input); err != nil {
 			t.Errorf("New(%q) error = %v", typ, err)
 		}
 	}

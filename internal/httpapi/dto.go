@@ -22,6 +22,8 @@ type JobResponse struct {
 	State    string `json:"state"`
 	WorkerID string `json:"worker_id,omitempty"`
 
+	DocumentID string `json:"document_id,omitempty"`
+
 	Input    string `json:"input"`
 	Progress uint32 `json:"progress"`
 	Result   string `json:"result,omitempty"`
@@ -36,16 +38,17 @@ type JobResponse struct {
 
 func toJobResponse(j job.Job) JobResponse {
 	response := JobResponse{
-		ID:        j.ID,
-		Type:      string(j.Type),
-		State:     string(j.State),
-		WorkerID:  j.WorkerID,
-		Input:     j.Input,
-		Progress:  j.Progress,
-		Result:    j.Result,
-		Error:     j.Error,
-		CreatedAt: j.CreatedAt,
-		UpdatedAt: j.UpdatedAt,
+		ID:         j.ID,
+		Type:       string(j.Type),
+		State:      string(j.State),
+		WorkerID:   j.WorkerID,
+		DocumentID: j.DocumentID,
+		Input:      j.Input,
+		Progress:   j.Progress,
+		Result:     j.Result,
+		Error:      j.Error,
+		CreatedAt:  j.CreatedAt,
+		UpdatedAt:  j.UpdatedAt,
 	}
 
 	if !j.StartedAt.IsZero() {

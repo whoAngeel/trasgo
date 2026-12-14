@@ -41,6 +41,27 @@ La decisión no depende de qué workers estén conectados: un job `matmul`
 habilitado se acepta aunque `desktop-01` esté apagado; queda `pending` hasta
 que un worker capaz lo adquiera.
 
+## Jobs OCR con documentos
+
+La entrada de un job `ocr` es `{"document_id":"<uuid>"}` y debe referenciar un
+documento existente en estado `ready` (subido con `POST /api/v1/documents`).
+Rutas, URLs, claves de objeto (`documents/<uuid>/original`) e identificadores
+de catálogo como `invoice_mx` se rechazan con `400 {"error":"invalid job"}`.
+
+| Caso | Respuesta |
+|------|-----------|
+| documento `ready` | `202 Accepted` (incluye `document_id`) |
+| documento inexistente | `422 {"error":"document not found"}` |
+| documento no `ready` | `409 {"error":"document is not ready"}` |
+
+El job y su evento de outbox se crean en una sola transacción de SQLite: la
+comprobación del documento y ambos `INSERT` se confirman o se revierten juntos.
+
+El worker todavía no puede ejecutar estos jobs (no hay descarga integrada), así
+que `ocr` debe seguir fuera de `COORDINATOR_ENABLED_JOB_TYPES` en uso normal
+(el valor por defecto `simulation,matmul` ya lo excluye). Los jobs OCR
+históricos conservan `document_id` en `null`.
+
 ## Jobs históricos incompatibles
 
 Al arrancar, después de abrir y migrar SQLite y antes de servir, el

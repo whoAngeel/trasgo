@@ -11,6 +11,11 @@ import (
 // comportamiento y para pruebas que no necesitan SQLite.
 type MemoryRepository struct {
 	store *Store
+
+	// DocumentState reports the state of a document. Tests use it to model
+	// the document repository the coordinator checks before creating an OCR
+	// job.
+	DocumentState func(id string) (state string, ok bool)
 }
 
 func NewMemoryRepository(store *Store) *MemoryRepository {
@@ -20,6 +25,21 @@ func NewMemoryRepository(store *Store) *MemoryRepository {
 var _ Repository = (*MemoryRepository)(nil)
 
 func (r *MemoryRepository) Create(_ context.Context, j Job) error {
+	if j.DocumentID != "" {
+		if r.DocumentState == nil {
+			return ErrDocumentNotFound
+		}
+
+		state, ok := r.DocumentState(j.DocumentID)
+		if !ok {
+			return ErrDocumentNotFound
+		}
+
+		if state != "ready" {
+			return ErrDocumentNotReady
+		}
+	}
+
 	return r.store.Create(j)
 }
 
