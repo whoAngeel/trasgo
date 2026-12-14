@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
@@ -119,6 +120,31 @@ func (s *S3) Delete(ctx context.Context, key string) error {
 		return classify("delete", key, err)
 	}
 	return nil
+}
+
+// MaxPresignTTL bounds the lifetime of a presigned URL.
+const MaxPresignTTL = 15 * time.Minute
+
+// ErrInvalidPresignTTL reports a ttl outside (0, MaxPresignTTL].
+var ErrInvalidPresignTTL = errors.New("presign ttl must be positive and at most 15m")
+
+// PresignGet returns a presigned GET URL for key that is valid for ttl. The
+// URL carries the signature: never log it.
+func (s *S3) PresignGet(ctx context.Context, key string, ttl time.Duration) (string, error) {
+	if key == "" {
+		return "", errors.New("objectstore: presign: empty key")
+	}
+	if ttl <= 0 || ttl > MaxPresignTTL {
+		return "", fmt.Errorf("objectstore: presign %q: %w", key, ErrInvalidPresignTTL)
+	}
+	presigned, err := s3.NewPresignClient(s.client).PresignGetObject(ctx,
+		&s3.GetObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(key)},
+		s3.WithPresignExpires(ttl),
+	)
+	if err != nil {
+		return "", fmt.Errorf("objectstore: presign %q: %w", key, err)
+	}
+	return presigned.URL, nil
 }
 
 // classify adds the matching sentinel while keeping the SDK error in the
