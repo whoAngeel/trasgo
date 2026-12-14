@@ -162,6 +162,9 @@ func TestExecuteSuccess(t *testing.T) {
 	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
 		t.Fatalf("file_path %q is not inside work dir %q (rel %q, err %v)", runtime.filePath, workDir, rel, err)
 	}
+	if filepath.Ext(runtime.filePath) != ".png" {
+		t.Fatalf("file_path %q has no .png extension", runtime.filePath)
+	}
 	if access.calls.Load() != 1 {
 		t.Fatalf("GetDocumentAccess calls = %d, want 1", access.calls.Load())
 	}

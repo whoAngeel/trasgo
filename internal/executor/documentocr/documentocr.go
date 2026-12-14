@@ -116,9 +116,20 @@ func (e *Executor) Execute(
 	}
 	defer os.RemoveAll(dir)
 
-	path, err := e.download(ctx, dir, response)
+	ext, ok := fileExtensions[response.GetContentType()]
+	if !ok {
+		return "", fmt.Errorf("documentocr: unsupported content type %q", response.GetContentType())
+	}
+
+	downloaded, err := e.download(ctx, dir, response)
 	if err != nil {
 		return "", err
+	}
+	// The OCR pipeline picks its reader from the file extension, so the
+	// downloaded file gets one that matches its verified content type.
+	path := filepath.Join(dir, "document"+ext)
+	if err := os.Rename(downloaded, path); err != nil {
+		return "", fmt.Errorf("documentocr: name downloaded document: %w", err)
 	}
 
 	input, err := json.Marshal(struct {
@@ -134,6 +145,13 @@ func (e *Executor) Execute(
 		Type:  task.Type,
 		Input: string(input),
 	}, progress)
+}
+
+// fileExtensions maps the document content types the API accepts to the
+// extension the OCR runtime needs.
+var fileExtensions = map[string]string{
+	"image/png":  ".png",
+	"image/jpeg": ".jpg",
 }
 
 // parseInput accepts exactly {"document_id":"<canonical lowercase uuid>"}.
