@@ -170,15 +170,25 @@ def test_oversized_result_is_an_explicit_error(monkeypatch):
 
 
 def test_module_runs_without_paddle_and_keeps_stdout_clean():
+    # Checked inside the child: the pytest process may already hold paddle
+    # (the hardware test imports it).
+    script = (
+        "import sys\n"
+        "from ocr_runtime import runner\n"
+        "runner._configure_logging()\n"
+        "code = runner.main()\n"
+        "print('paddle imported' if 'paddle' in sys.modules else 'paddle not imported', file=sys.stderr)\n"
+        "sys.exit(code)\n"
+    )
     proc = subprocess.run(
-        [sys.executable, "-m", "ocr_runtime.runner"],
+        [sys.executable, "-c", script],
         input=request(input_='{"document_id": "../x"}'),
         capture_output=True, text=True, cwd=ROOT, timeout=30,
     )
     assert proc.returncode == 1
     assert json.loads(proc.stdout)["error"]["code"] == "invalid_input"
     assert "rejected input" in proc.stderr
-    assert "paddle" not in sys.modules
+    assert "paddle not imported" in proc.stderr
 
 
 def _png(path, width, height):
