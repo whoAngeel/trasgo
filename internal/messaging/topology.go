@@ -18,7 +18,11 @@ const (
 	streamMaxBytes        = 64 * 1024 * 1024
 	consumerAckWait       = 30 * time.Second
 	consumerMaxAckPending = 1
-	consumerMaxDeliver    = 5
+
+	// MaxDeliver ilimitado: la política de intentos de ejecución vive en
+	// SQLite (leases, attempts y reaper). JetStream solo transporta y
+	// reintenta; no decide cuándo un job ha agotado sus intentos.
+	consumerMaxDeliver = -1
 )
 
 // EnsureTopology crea o actualiza el stream y el consumer del sistema.

@@ -6,6 +6,32 @@ import (
 	pb "github.com/whoAngeel/worker/gen/worker/v1"
 )
 
+func TestDecodeJobMessageRejectsUnsupportedVersion(t *testing.T) {
+	for _, data := range []string{
+		`{"version":2,"job_id":"job-1"}`,
+		`{"version":0,"job_id":"job-1"}`,
+	} {
+		msg := &fakeMsg{data: []byte(data)}
+
+		if _, ok := decodeJobMessage(msg); ok {
+			t.Errorf(
+				"decodeJobMessage(%s) = ok, want rejected",
+				data,
+			)
+		}
+	}
+
+	msg := &fakeMsg{data: []byte(`{"version":1,"job_id":"job-1"}`)}
+
+	got, ok := decodeJobMessage(msg)
+	if !ok {
+		t.Fatal("decodeJobMessage(version=1) = rejected, want accepted")
+	}
+	if got != "job-1" {
+		t.Errorf("jobID = %q, want %q", got, "job-1")
+	}
+}
+
 func validGrantedResponse(jobID string) *pb.AcquireJobResponse {
 	return &pb.AcquireJobResponse{
 		Decision: pb.AcquireJobDecision_ACQUIRE_JOB_DECISION_GRANTED,

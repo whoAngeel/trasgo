@@ -181,6 +181,13 @@ func decodeJobMessage(msg jetstream.Msg) (string, bool) {
 		log.Printf("consumer: invalid job message: %v", err)
 		return "", false
 	}
+	if payload.Version != messaging.JobMessageVersion {
+		log.Printf(
+			"consumer: unsupported job message version: %d",
+			payload.Version,
+		)
+		return "", false
+	}
 	if strings.TrimSpace(payload.JobID) == "" {
 		log.Println("consumer: job message without job_id")
 		return "", false

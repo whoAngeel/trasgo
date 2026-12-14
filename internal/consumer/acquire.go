@@ -79,13 +79,14 @@ func (c *Consumer) acquireWithRetry(
 			continue
 
 		case codes.NotFound:
-			// El job no existe en el coordinador. No confirmar: se deja la
-			// entrega pendiente para reconciliación.
+			// El job no existe en el coordinador: posible pérdida de datos o
+			// restauración inconsistente. No se confirma ni se descarta; se
+			// reintenta con retraso y se deja constancia para alertas.
 			log.Printf(
-				"consumer: job %s not found; leaving delivery unconfirmed",
+				"consumer: ALERT job %s not found; retrying delivery later",
 				jobID,
 			)
-			return nil, nil
+			return nil, c.retryLater(msg)
 
 		case codes.Unavailable:
 			log.Printf(

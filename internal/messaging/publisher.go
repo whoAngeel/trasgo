@@ -31,7 +31,7 @@ func (p *Publisher) PublishJob(
 	}
 
 	message := JobMessage{
-		Version: 1,
+		Version: JobMessageVersion,
 		JobID:   jobID,
 	}
 
