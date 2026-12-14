@@ -117,10 +117,20 @@ func main() {
 	)
 	defer stop()
 
-	router, err := newRouter(ctx, os.Getenv, client)
+	router, ws, err := newRouter(ctx, os.Getenv, client)
 	if err != nil {
 		log.Fatalf("executor setup failed: %v", err)
 	}
+	// runWorker returns only after the consumer and every supervised execution
+	// have finished (reconnect.go runStream -> stream.go g.Wait ->
+	// consumer.Run -> supervisor.supervise g.Wait), so closing the workspace
+	// here runs after all OCR jobs have stopped. Close is nil-safe when OCR is
+	// disabled and only unlocks the lock file without removing it.
+	defer func() {
+		if err := ws.Close(); err != nil {
+			log.Printf("OCR workspace close failed: %v", err)
+		}
+	}()
 
 	req := registrationRequest(router)
 

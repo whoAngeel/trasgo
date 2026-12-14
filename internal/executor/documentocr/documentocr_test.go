@@ -22,6 +22,7 @@ import (
 
 	pb "github.com/whoAngeel/worker/gen/worker/v1"
 	"github.com/whoAngeel/worker/internal/executor"
+	"github.com/whoAngeel/worker/internal/workspace"
 )
 
 const testDocumentID = "0f8fad5b-d9cb-469f-a165-70867728950e"
@@ -161,6 +162,10 @@ func TestExecuteSuccess(t *testing.T) {
 	rel, err := filepath.Rel(workDir, runtime.filePath)
 	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
 		t.Fatalf("file_path %q is not inside work dir %q (rel %q, err %v)", runtime.filePath, workDir, rel, err)
+	}
+	execDir := filepath.Base(filepath.Dir(runtime.filePath))
+	if !strings.HasPrefix(execDir, workspace.JobDirPrefix) {
+		t.Fatalf("execution directory %q does not have prefix %q", execDir, workspace.JobDirPrefix)
 	}
 	if filepath.Ext(runtime.filePath) != ".png" {
 		t.Fatalf("file_path %q has no .png extension", runtime.filePath)

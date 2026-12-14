@@ -24,12 +24,12 @@ import (
 	pb "github.com/whoAngeel/worker/gen/worker/v1"
 	"github.com/whoAngeel/worker/internal/document/download"
 	"github.com/whoAngeel/worker/internal/executor"
+	"github.com/whoAngeel/worker/internal/workspace"
 )
 
 const (
 	defaultRPCTimeout       = 10 * time.Second
 	defaultDownloadTimeout  = 2 * time.Minute
-	workDirTemplate         = "ocr-job-*"
 	jobNoDocumentMessage    = "job has no document"
 	documentNotReadyMessage = "document is not ready"
 )
@@ -110,7 +110,7 @@ func (e *Executor) Execute(
 		return "", err
 	}
 
-	dir, err := os.MkdirTemp(e.config.WorkDir, workDirTemplate)
+	dir, err := os.MkdirTemp(e.config.WorkDir, workspace.JobDirTemplate)
 	if err != nil {
 		return "", fmt.Errorf("documentocr: create execution directory: %w", err)
 	}

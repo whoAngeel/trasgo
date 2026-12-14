@@ -12,6 +12,7 @@ import (
 
 	"github.com/whoAngeel/worker/internal/executor"
 	"github.com/whoAngeel/worker/internal/executor/documentocr"
+	"github.com/whoAngeel/worker/internal/workspace"
 )
 
 // Variables de entorno del runtime Python. Si WORKER_PYTHON y
@@ -60,6 +61,7 @@ type ocrConfig struct {
 	Endpoint          string
 	AllowInsecureHTTP bool
 	WorkDir           string
+	Workspace         *workspace.Workspace
 }
 
 // loadOCRConfig lee la configuración del runtime OCR. Devuelve nil si no
@@ -83,9 +85,13 @@ func loadOCRConfig(getenv func(string) string) (*ocrConfig, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", envOCRAllowInsecureHTTP, err)
 	}
-	workDir, err := prepareOCRWorkDir(getenv(envOCRWorkDir))
+	workDir := strings.TrimSpace(getenv(envOCRWorkDir))
+	if workDir == "" {
+		workDir = filepath.Join(os.TempDir(), "trasgo-ocr")
+	}
+	ws, err := workspace.Open(workDir)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s: %w", envOCRWorkDir, err)
 	}
 
 	return &ocrConfig{
@@ -93,11 +99,12 @@ func loadOCRConfig(getenv func(string) string) (*ocrConfig, error) {
 			Python: python,
 			Dir:    dir,
 			Args:   []string{"-m", "ocr_runtime.runner"},
-			Env:    []string{"TRASGO_OCR_WORK_DIR=" + workDir},
+			Env:    []string{"TRASGO_OCR_WORK_DIR=" + ws.Dir()},
 		},
 		Endpoint:          endpoint,
 		AllowInsecureHTTP: allowInsecure,
-		WorkDir:           workDir,
+		WorkDir:           ws.Dir(),
+		Workspace:         ws,
 	}, nil
 }
 
@@ -110,33 +117,6 @@ func parseBoolEnv(value string) (bool, error) {
 	default:
 		return false, fmt.Errorf("must be true or false, got %q", value)
 	}
-}
-
-// prepareOCRWorkDir resolves, creates and validates the directory the Python
-// runtime accepts files from. It must be a real, absolute directory (never a
-// symlink) with 0700 permissions.
-func prepareOCRWorkDir(value string) (string, error) {
-	dir := strings.TrimSpace(value)
-	if dir == "" {
-		dir = filepath.Join(os.TempDir(), "trasgo-ocr")
-	}
-	if !filepath.IsAbs(dir) {
-		return "", fmt.Errorf("%s must be an absolute path, got %q", envOCRWorkDir, dir)
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", fmt.Errorf("%s: %w", envOCRWorkDir, err)
-	}
-	info, err := os.Lstat(dir)
-	if err != nil {
-		return "", fmt.Errorf("%s: %w", envOCRWorkDir, err)
-	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return "", fmt.Errorf("%s must be a real directory, got %q", envOCRWorkDir, dir)
-	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return "", fmt.Errorf("%s: %w", envOCRWorkDir, err)
-	}
-	return dir, nil
 }
 
 // loadPythonConfig lee la configuración del runtime. Devuelve nil si el
@@ -168,19 +148,28 @@ func loadPythonConfig(getenv func(string) string) (*executor.PythonConfig, error
 // los modelos o la GPU no están disponibles, el worker no arranca en lugar
 // de aceptar jobs que fallarían. Las dos configuraciones se validan antes de
 // ejecutar cualquier sonda.
-func newRouter(ctx context.Context, getenv func(string) string, access documentocr.AccessClient) (*executor.Router, error) {
+func newRouter(ctx context.Context, getenv func(string) string, access documentocr.AccessClient) (router *executor.Router, outWorkspace *workspace.Workspace, err error) {
 	pythonConfig, err := loadPythonConfig(getenv)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	ocrSettings, err := loadOCRConfig(getenv)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	var ocrWorkspace *workspace.Workspace
+	if ocrSettings != nil {
+		ocrWorkspace = ocrSettings.Workspace
+	}
+	defer func() {
+		if err != nil && ocrWorkspace != nil {
+			_ = ocrWorkspace.Close()
+		}
+	}()
 
 	matmul, err := startMatmulRuntime(ctx, pythonConfig)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	var ocrPythonConfig *executor.PythonConfig
@@ -189,7 +178,7 @@ func newRouter(ctx context.Context, getenv func(string) string, access documento
 	}
 	ocrRuntime, err := startOCRRuntime(ctx, ocrPythonConfig)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// Keep the router field a nil interface when OCR is disabled: a typed nil
@@ -204,11 +193,11 @@ func newRouter(ctx context.Context, getenv func(string) string, access documento
 			WorkDir:           ocrSettings.WorkDir,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("ocr document download configuration: %w", err)
+			return nil, nil, fmt.Errorf("ocr document download configuration: %w", err)
 		}
 	}
 
-	return executor.NewRouter(matmul, ocr), nil
+	return executor.NewRouter(matmul, ocr), ocrWorkspace, nil
 }
 
 // startMatmulRuntime ejecuta un matmul pequeño como sonda.

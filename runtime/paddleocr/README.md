@@ -72,7 +72,7 @@ an explicit `operation_failed` error, never truncated.
 | `WORKER_OCR_RUNTIME_DIR` | absolute path of `runtime/paddleocr` |
 | `WORKER_OCR_DOWNLOAD_ENDPOINT` | `scheme://host[:port]` of the RustFS object store; required when the OCR runtime is enabled |
 | `WORKER_OCR_ALLOW_INSECURE_HTTP` | `true`/`false` (default `false`); allows an `http://` endpoint, development only |
-| `WORKER_OCR_WORK_DIR` | base directory for OCR executions; defaults to `os.TempDir()/trasgo-ocr` and is created with `0700` |
+| `WORKER_OCR_WORK_DIR` | directorio base de las ejecuciones OCR; por defecto `os.TempDir()/trasgo-ocr`, se crea con `0700` y el worker lo bloquea con `flock` mientras está activo (ver `docs/workspace.md`) |
 
 The runtime variables must be set together. At startup the worker runs `ocr` on `invoice_mx`
 (3 min timeout) and checks the result reports a GPU device, non-empty markdown and regions; on

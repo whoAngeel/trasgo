@@ -72,12 +72,30 @@ func TestLoadPythonConfigRejectsIncompleteSettings(t *testing.T) {
 }
 
 func TestNewRouterWithoutPythonRunsSimulationOnly(t *testing.T) {
-	router, err := newRouter(context.Background(), env(nil), nil)
+	router, ws, err := newRouter(context.Background(), env(nil), nil)
 	if err != nil {
 		t.Fatalf("newRouter() error = %v", err)
 	}
+	if ws != nil {
+		t.Fatalf("newRouter() workspace = %+v, want nil", ws)
+	}
 	if got := router.Capabilities(); !reflect.DeepEqual(got, []string{"simulation"}) {
 		t.Fatalf("Capabilities() = %v", got)
+	}
+}
+
+func TestNewRouterWithoutOCRDoesNotCreateWorkspace(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	_, ws, err := newRouter(context.Background(), env(nil), nil)
+	if err != nil {
+		t.Fatalf("newRouter() error = %v", err)
+	}
+	if ws != nil {
+		t.Fatalf("newRouter() workspace = %+v, want nil", ws)
+	}
+	if _, err := os.Stat(filepath.Join(tmp, "trasgo-ocr")); !os.IsNotExist(err) {
+		t.Fatalf("workspace directory created without OCR config: err = %v", err)
 	}
 }
 
@@ -88,7 +106,7 @@ func TestNewRouterFailsWhenProbeFails(t *testing.T) {
 	if err != nil {
 		t.Skip("false not found")
 	}
-	_, err = newRouter(context.Background(), env(map[string]string{
+	_, _, err = newRouter(context.Background(), env(map[string]string{
 		envPython:     falseBin,
 		envRuntimeDir: os.TempDir(),
 		envDevice:     "cuda",
@@ -115,9 +133,12 @@ func fakeRuntime(t *testing.T) string {
 }
 
 func TestRegistrationWithoutPythonAnnouncesSimulationOnly(t *testing.T) {
-	router, err := newRouter(context.Background(), env(nil), nil)
+	router, ws, err := newRouter(context.Background(), env(nil), nil)
 	if err != nil {
 		t.Fatalf("newRouter() error = %v", err)
+	}
+	if ws != nil {
+		t.Fatalf("newRouter() workspace = %+v, want nil", ws)
 	}
 	got := registrationRequest(router).GetCapabilities()
 	if !reflect.DeepEqual(got, []string{"simulation"}) {
@@ -126,13 +147,16 @@ func TestRegistrationWithoutPythonAnnouncesSimulationOnly(t *testing.T) {
 }
 
 func TestRegistrationWithValidatedRuntimeAnnouncesSimulationAndMatmul(t *testing.T) {
-	router, err := newRouter(context.Background(), env(map[string]string{
+	router, ws, err := newRouter(context.Background(), env(map[string]string{
 		envPython:     fakeRuntime(t),
 		envRuntimeDir: t.TempDir(),
 		envDevice:     "cpu",
 	}), nil)
 	if err != nil {
 		t.Fatalf("newRouter() error = %v", err)
+	}
+	if ws != nil {
+		t.Fatalf("newRouter() workspace = %+v, want nil", ws)
 	}
 	got := registrationRequest(router).GetCapabilities()
 	if !reflect.DeepEqual(got, []string{"simulation", "matmul"}) {
@@ -177,6 +201,10 @@ func TestLoadOCRConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadOCRConfig() error = %v", err)
 	}
+	if config.Workspace == nil {
+		t.Fatal("loadOCRConfig() workspace = nil, want open workspace")
+	}
+	defer config.Workspace.Close()
 	if !reflect.DeepEqual(config.Python.Args, []string{"-m", "ocr_runtime.runner"}) || config.Python.Dir != "/opt/trasgo/runtime/paddleocr" {
 		t.Fatalf("config = %+v", config)
 	}
@@ -207,7 +235,7 @@ func TestLoadOCRConfigRejectsIncompleteSettings(t *testing.T) {
 			if _, err := loadOCRConfig(env(values)); err == nil {
 				t.Fatal("loadOCRConfig() error = nil, want error")
 			}
-			if _, err := newRouter(context.Background(), env(values), nil); err == nil {
+			if _, _, err := newRouter(context.Background(), env(values), nil); err == nil {
 				t.Fatal("newRouter() error = nil, want error")
 			}
 		})
@@ -215,7 +243,7 @@ func TestLoadOCRConfigRejectsIncompleteSettings(t *testing.T) {
 }
 
 func TestNewRouterRejectsRelativeOCRPaths(t *testing.T) {
-	_, err := newRouter(context.Background(), env(map[string]string{
+	_, _, err := newRouter(context.Background(), env(map[string]string{
 		envOCRPython:           "runtime/paddleocr/.venv/bin/python",
 		envOCRRuntimeDir:       "runtime/paddleocr",
 		envOCRDownloadEndpoint: "https://s3.example.test",
@@ -242,7 +270,7 @@ func TestNewRouterFailsWhenOCRProbeFails(t *testing.T) {
 	}
 	for name, python := range cases {
 		t.Run(name, func(t *testing.T) {
-			_, err := newRouter(context.Background(), env(map[string]string{
+			_, _, err := newRouter(context.Background(), env(map[string]string{
 				envOCRPython:           python,
 				envOCRRuntimeDir:       t.TempDir(),
 				envOCRDownloadEndpoint: "https://s3.example.test",
@@ -282,10 +310,14 @@ func TestRegistrationAnnouncesValidatedRuntimes(t *testing.T) {
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			router, err := newRouter(context.Background(), env(c.values), fakeAccessClient{})
+			router, ws, err := newRouter(context.Background(), env(c.values), fakeAccessClient{})
 			if err != nil {
 				t.Fatalf("newRouter() error = %v", err)
 			}
+			if ws == nil {
+				t.Fatal("newRouter() workspace = nil, want open workspace")
+			}
+			defer ws.Close()
 			if got := registrationRequest(router).GetCapabilities(); !reflect.DeepEqual(got, c.want) {
 				t.Fatalf("Capabilities = %v, want %v", got, c.want)
 			}
@@ -300,15 +332,19 @@ func TestNewRouterRequiresInsecureHTTPFlag(t *testing.T) {
 		envOCRDownloadEndpoint: "http://s3.example.test",
 		envOCRWorkDir:          t.TempDir(),
 	}
-	if _, err := newRouter(context.Background(), env(values), fakeAccessClient{}); err == nil || !strings.Contains(err.Error(), "not permitted") {
+	if _, _, err := newRouter(context.Background(), env(values), fakeAccessClient{}); err == nil || !strings.Contains(err.Error(), "not permitted") {
 		t.Fatalf("newRouter() with http endpoint error = %v, want scheme error", err)
 	}
 
 	values[envOCRAllowInsecureHTTP] = "true"
-	router, err := newRouter(context.Background(), env(values), fakeAccessClient{})
+	router, ws, err := newRouter(context.Background(), env(values), fakeAccessClient{})
 	if err != nil {
 		t.Fatalf("newRouter() with AllowInsecureHTTP error = %v", err)
 	}
+	if ws == nil {
+		t.Fatal("newRouter() workspace = nil, want open workspace")
+	}
+	defer ws.Close()
 	if got := registrationRequest(router).GetCapabilities(); !reflect.DeepEqual(got, []string{"simulation", "ocr"}) {
 		t.Fatalf("Capabilities = %v, want [simulation ocr]", got)
 	}
@@ -316,7 +352,7 @@ func TestNewRouterRequiresInsecureHTTPFlag(t *testing.T) {
 
 // A failing OCR runtime must not let the worker start with matmul only.
 func TestNewRouterFailsWhenOCRFailsEvenIfMatmulIsReady(t *testing.T) {
-	_, err := newRouter(context.Background(), env(map[string]string{
+	_, _, err := newRouter(context.Background(), env(map[string]string{
 		envPython: fakeRuntime(t), envRuntimeDir: t.TempDir(), envDevice: "cpu",
 		envOCRPython:           fakeOCRRuntime(t, "not json"),
 		envOCRRuntimeDir:       t.TempDir(),
