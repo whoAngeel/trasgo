@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/whoAngeel/worker/internal/document"
 	"github.com/whoAngeel/worker/internal/document/documenttest"
@@ -212,18 +213,34 @@ func TestUploadDoesNotPutWhenCreateFails(t *testing.T) {
 	documenttest.AssertEmptyDir(t, f.tempDir)
 }
 
-func TestUploadMarksDefinitivePutFailure(t *testing.T) {
+// A 4xx on the last attempt does not prove an earlier attempt stored
+// nothing: every Put error keeps the document uploading.
+func TestUploadKeepsRejectedPutUploading(t *testing.T) {
 	f := newFixture(t)
-	f.store.PutErr = fmt.Errorf("objectstore: put: %w: %w", objectstore.ErrAccessDenied, objectstore.ErrRejected)
+	f.store.PutErr = fmt.Errorf("objectstore: put: %w", objectstore.ErrAccessDenied)
 	doc, err := f.service.Upload(context.Background(), "a.png", bytes.NewReader(documenttest.PNG(t, 64, 64)))
-	if !errors.Is(err, document.ErrUploadFailed) || !errors.Is(err, objectstore.ErrAccessDenied) {
-		t.Fatalf("Upload() error = %v, want ErrUploadFailed wrapping the cause", err)
+	if !errors.Is(err, document.ErrUploadUncertain) || !errors.Is(err, objectstore.ErrAccessDenied) {
+		t.Fatalf("Upload() error = %v, want ErrUploadUncertain wrapping the cause", err)
 	}
-	stored := f.repo.Docs[doc.ID]
-	if stored.State != document.StateFailed || stored.Error != "object storage rejected the upload" {
-		t.Fatalf("stored document = %+v", stored)
+	if stored := f.repo.Docs[doc.ID]; stored.State != document.StateUploading || stored.ObjectKey == "" {
+		t.Fatalf("stored document = %+v, want uploading with its key", stored)
 	}
 	documenttest.AssertEmptyDir(t, f.tempDir)
+}
+
+// The ready update runs with its own bounded deadline even when the request
+// was canceled after the Put succeeded.
+func TestUploadMarksReadyAfterRequestCanceled(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	f.store.OnPut = func(io.Reader) { cancel() }
+	doc, err := f.service.Upload(ctx, "a.png", bytes.NewReader(documenttest.PNG(t, 64, 64)))
+	if err != nil || f.repo.Docs[doc.ID].State != document.StateReady {
+		t.Fatalf("Upload() = %v, state %q; want ready", err, f.repo.Docs[doc.ID].State)
+	}
+	if d := f.repo.FinishDeadline; d <= 0 || d > 5*time.Second {
+		t.Fatalf("MarkReady deadline = %v, want within (0, 5s]", d)
+	}
 }
 
 func TestUploadKeepsAmbiguousPutUploading(t *testing.T) {

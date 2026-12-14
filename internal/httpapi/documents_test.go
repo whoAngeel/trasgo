@@ -201,9 +201,9 @@ func TestCreateDocumentStorageFailures(t *testing.T) {
 		message   string
 		wantState document.State
 	}{
-		"definitive put failure": {func(f documentFixture) {
-			f.store.PutErr = fmt.Errorf("%s: %w", internalDetail, objectstore.ErrRejected)
-		}, 502, "document upload failed", document.StateFailed},
+		"put rejected": {func(f documentFixture) {
+			f.store.PutErr = fmt.Errorf("%s: %w", internalDetail, objectstore.ErrAccessDenied)
+		}, 502, "document upload outcome unknown", document.StateUploading},
 		"ambiguous put failure": {func(f documentFixture) {
 			f.store.PutErr = errors.New(internalDetail)
 		}, 502, "document upload outcome unknown", document.StateUploading},

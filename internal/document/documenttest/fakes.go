@@ -26,6 +26,10 @@ type Repository struct {
 	CreateErr    error
 	MarkReadyErr error
 	MarkFailErr  error
+
+	// FinishDeadline is the time left on the ctx of the last MarkReady or
+	// MarkFailed call (0 when it had no deadline).
+	FinishDeadline time.Duration
 }
 
 func NewRepository() *Repository { return &Repository{Docs: map[string]document.Document{}} }
@@ -64,6 +68,10 @@ func (r *Repository) MarkFailed(ctx context.Context, id string, reason string, a
 func (r *Repository) finish(ctx context.Context, id string, state document.State, reason string, at time.Time, injected error) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.FinishDeadline = 0
+	if deadline, ok := ctx.Deadline(); ok {
+		r.FinishDeadline = time.Until(deadline)
+	}
 	if injected != nil {
 		return injected
 	}

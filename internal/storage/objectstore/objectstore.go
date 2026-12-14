@@ -20,12 +20,6 @@ var (
 	// ErrAccessDenied reports that the credentials are not allowed to
 	// perform the operation (or are invalid).
 	ErrAccessDenied = errors.New("access denied")
-	// ErrRejected reports that the store answered the request with a client
-	// error (HTTP 4xx): the operation was definitively not applied. It is
-	// added alongside the more specific sentinels above. An error without it
-	// (network failure, timeout, cancellation, HTTP 5xx) leaves the outcome
-	// unknown: a Put may or may not have stored the object.
-	ErrRejected = errors.New("request rejected by the object store")
 )
 
 // ObjectInfo describes a stored object.

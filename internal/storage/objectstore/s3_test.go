@@ -385,34 +385,3 @@ func TestPutRetriesOnlySeekableBodies(t *testing.T) {
 		t.Fatalf("non-seekable body: %d attempts, want 1", got)
 	}
 }
-
-// ErrRejected marks a definitive 4xx answer; network errors, 5xx and
-// cancellation leave the outcome unknown and never carry it.
-func TestRejectedOnlyForClientErrors(t *testing.T) {
-	store, _, _ := newTestStore(t)
-	ctx := context.Background()
-	if err := store.Put(ctx, "denied/a", strings.NewReader("x"), 1, ""); !errors.Is(err, ErrRejected) {
-		t.Fatalf("403 error = %v, want ErrRejected", err)
-	}
-	if _, err := store.Stat(ctx, "missing"); !errors.Is(err, ErrRejected) {
-		t.Fatalf("404 error = %v, want ErrRejected", err)
-	}
-
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.Copy(io.Discard, r.Body)
-		s3Error(w, r, http.StatusInternalServerError, "InternalError")
-	}))
-	defer server.Close()
-	failing, err := newS3(testConfig(server.URL), server.Client(), 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := failing.Put(ctx, "a", strings.NewReader("x"), 1, ""); err == nil || errors.Is(err, ErrRejected) {
-		t.Fatalf("500 error = %v, want an error without ErrRejected", err)
-	}
-	canceled, cancel := context.WithCancel(ctx)
-	cancel()
-	if err := store.Put(canceled, "a", strings.NewReader("x"), 1, ""); errors.Is(err, ErrRejected) {
-		t.Fatalf("canceled error = %v, must not carry ErrRejected", err)
-	}
-}

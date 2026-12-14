@@ -48,7 +48,7 @@ Respuestas:
 | 415 | No es PNG ni JPEG. |
 | 422 | Imagen corrupta o dimensiones fuera de rango. |
 | 500 | No se pudieron guardar los metadatos (incluye `id` si el documento llegó a crearse). |
-| 502 | `document upload failed` (rechazo definitivo, documento `failed`) o `document upload outcome unknown` (resultado ambiguo, documento `uploading`); ambos incluyen `id`. |
+| 502 | `document upload outcome unknown`: el Put devolvió error, el documento queda `uploading`; incluye `id`. |
 | 503 | Almacenamiento no configurado. |
 
 Los mensajes de error son fijos: los detalles de S3 y SQLite solo van al log del coordinador.
@@ -64,11 +64,14 @@ Un id inexistente o que no es UUID responde 404.
 1. Se valida la imagen en un archivo temporal privado (`0600`), calculando el SHA-256 al escribirlo.
 2. Se crea el documento `uploading` con su object key `documents/<id>/original`. Si falla, no se sube nada.
 3. Se sube el archivo temporal (rebobinable: el SDK puede reintentar).
-4. Se marca `ready` tras confirmar el Put. Ante un rechazo definitivo del almacenamiento (HTTP 4xx) se marca `failed`.
+4. Se marca `ready` tras confirmar el Put, con un timeout propio de 5 s que no depende de la cancelación de la solicitud.
+   Cualquier error del Put deja el documento en `uploading`, incluso un 4xx: el SDK reintenta, y un intento
+   anterior puede haber guardado el objeto aunque el último fallara. `failed` queda solo para fallos locales
+   antes de enviar nada.
 5. El archivo temporal se borra siempre al terminar la solicitud.
 
 Ninguna transacción de SQLite queda abierta durante la subida. Un documento que queda en
-`uploading` después de su solicitud tiene un resultado desconocido (timeout, red, 5xx,
-cancelación, o Put confirmado pero sin poder marcarlo `ready`). Conserva `object_key`, `sha256`
+`uploading` después de su solicitud tiene un resultado desconocido (cualquier error del Put,
+o Put confirmado pero sin poder marcarlo `ready`). Conserva `object_key`, `sha256`
 y `size_bytes` para reconciliarlo; el coordinador registra esos casos en el log. La
 reconciliación no es automática.

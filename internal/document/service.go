@@ -21,12 +21,12 @@ var (
 	ErrStorageUnavailable = errors.New("document storage is not configured")
 	// ErrPersistence: the metadata could not be written.
 	ErrPersistence = errors.New("document metadata could not be saved")
-	// ErrUploadFailed: the object store definitively rejected the content;
-	// the document is failed.
+	// ErrUploadFailed: the content was never sent (local failure before the
+	// Put); the document is failed.
 	ErrUploadFailed = errors.New("document upload failed")
-	// ErrUploadUncertain: the upload outcome is unknown (timeout, network,
-	// cancellation, server error) or the store confirmed it but the ready
-	// state could not be recorded. The document stays uploading with its
+	// ErrUploadUncertain: the Put returned an error (any error, 4xx
+	// included: a retried attempt may have stored the object) or the store
+	// confirmed it but the ready state could not be recorded. The document stays uploading with its
 	// object key for reconciliation.
 	ErrUploadUncertain = errors.New("document upload outcome unknown")
 )
@@ -37,7 +37,7 @@ const (
 	finalizeTimeout = 5 * time.Second
 	// failedReason is the only error text stored and exposed: storage
 	// details stay in the logs.
-	failedReason      = "object storage rejected the upload"
+	failedReason      = "upload could not be sent to object storage"
 	maxOriginalName   = 255
 	maxStoredErrorLen = 200
 )
@@ -129,9 +129,9 @@ func (s *Service) Upload(ctx context.Context, originalName string, src io.Reader
 	// The temporary file is an io.Seeker, so the adapter may retry the Put.
 	putErr := s.store.Put(ctx, doc.ObjectKey, upload.file, upload.size, doc.ContentType)
 	if putErr != nil {
-		if errors.Is(putErr, objectstore.ErrRejected) {
-			return s.fail(ctx, doc, putErr)
-		}
+		// Any Put error leaves the outcome unknown: the SDK may retry, and an
+		// earlier attempt may have stored the object even when the last one
+		// got a 4xx. The document stays uploading for reconciliation.
 		log.Printf("document: upload outcome unknown id=%s key=%s size=%d: %v", doc.ID, doc.ObjectKey, doc.Size, putErr)
 		return doc, fmt.Errorf("%w: %w", ErrUploadUncertain, putErr)
 	}
