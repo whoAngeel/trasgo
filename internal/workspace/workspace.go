@@ -23,6 +23,11 @@ const (
 	// LockFileName is the workspace lock file. It is never removed or
 	// truncated.
 	LockFileName = ".worker.lock"
+	// MarkerFileName identifies a directory as a Trasgo OCR workspace. A
+	// non-empty directory without it is never used, changed or cleaned.
+	MarkerFileName = ".trasgo-workspace"
+	// MarkerContent is the identity and format version stored in the marker.
+	MarkerContent = "trasgo-ocr-workspace v1\n"
 
 	legacyJobDirPrefix = "ocr-job-"
 )
@@ -34,6 +39,9 @@ var (
 	// ErrUnsupported indicates that workspace locking is not available on this
 	// platform.
 	ErrUnsupported = errors.New("workspace locking is only implemented on linux")
+	// ErrNotWorkspace indicates a non-empty directory without a valid
+	// workspace marker. It is left untouched.
+	ErrNotWorkspace = errors.New("directory is not a trasgo workspace")
 )
 
 // Workspace is an open, locked OCR workspace directory. Close releases the
@@ -171,8 +179,11 @@ func rejectSymlinkComponents(dir string) error {
 }
 
 // Open validates dir, creates or checks the directory, acquires the exclusive
-// workspace lock and then removes leftover execution directories. If the lock
-// is held by another worker it returns ErrLocked without cleaning up.
+// workspace lock, initializes the marker of a new or empty directory and then
+// removes leftover execution directories. A non-empty directory without a
+// valid marker is rejected with ErrNotWorkspace before anything is created or
+// changed in it. If the lock is held by another worker it returns ErrLocked
+// without cleaning up.
 func Open(dir string) (*Workspace, error) {
 	if err := Validate(dir); err != nil {
 		return nil, err
@@ -180,11 +191,22 @@ func Open(dir string) (*Workspace, error) {
 	if err := ensureDir(dir); err != nil {
 		return nil, err
 	}
+	// Read-only check before the lock file is created, so a foreign
+	// directory is rejected without any change.
+	if _, err := inspectMarker(dir); err != nil {
+		return nil, err
+	}
 	lock, err := acquireLock(dir)
 	if err != nil {
 		return nil, err
 	}
 	ws := &Workspace{dir: dir, lock: lock}
+	// Check again under the lock: initialization and cleanup run only while
+	// this worker holds it.
+	if err := ws.initialize(); err != nil {
+		_ = ws.Close()
+		return nil, err
+	}
 	if err := Cleanup(dir); err != nil {
 		_ = ws.Close()
 		return nil, fmt.Errorf("cleanup workspace %q: %w", dir, err)
@@ -192,9 +214,83 @@ func Open(dir string) (*Workspace, error) {
 	return ws, nil
 }
 
-// ensureDir creates the leaf directory when its parent exists and verifies
-// that it is a real directory owned by the current user with 0700
-// permissions.
+func (w *Workspace) initialize() error {
+	marked, err := inspectMarker(w.dir)
+	if err != nil {
+		return err
+	}
+	if !marked {
+		if err := writeMarker(w.dir); err != nil {
+			return err
+		}
+	}
+	if err := os.Chmod(w.dir, 0o700); err != nil {
+		return fmt.Errorf("set workspace permissions on %q: %w", w.dir, err)
+	}
+	return nil
+}
+
+// inspectMarker reports whether dir holds a valid marker. A directory whose
+// only entry is the lock file counts as empty (unmarked, false). Any other
+// content without a valid marker, or an invalid marker, is ErrNotWorkspace.
+func inspectMarker(dir string) (bool, error) {
+	path := filepath.Join(dir, MarkerFileName)
+	info, err := os.Lstat(path)
+	switch {
+	case err == nil:
+		if !info.Mode().IsRegular() {
+			return false, fmt.Errorf("%w: %s is not a regular file", ErrNotWorkspace, path)
+		}
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return false, fmt.Errorf("read workspace marker %s: %w", path, err)
+		}
+		if string(content) != MarkerContent {
+			return false, fmt.Errorf("%w: %s has unexpected content", ErrNotWorkspace, path)
+		}
+		return true, nil
+	case !os.IsNotExist(err):
+		return false, fmt.Errorf("inspect workspace marker %s: %w", path, err)
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false, fmt.Errorf("read workspace directory %q: %w", dir, err)
+	}
+	for _, entry := range entries {
+		if entry.Name() != LockFileName {
+			return false, fmt.Errorf("%w: %q is not empty and has no %s", ErrNotWorkspace, dir, MarkerFileName)
+		}
+	}
+	return false, nil
+}
+
+// writeMarker writes the marker through a temporary file and a rename, so a
+// crash never leaves a partial marker behind.
+func writeMarker(dir string) error {
+	temp, err := os.CreateTemp(dir, MarkerFileName+".tmp-*")
+	if err != nil {
+		return fmt.Errorf("create workspace marker: %w", err)
+	}
+	tempPath := temp.Name()
+	_, writeErr := temp.WriteString(MarkerContent)
+	syncErr := temp.Sync()
+	closeErr := temp.Close()
+	if err := errors.Join(writeErr, syncErr, closeErr); err != nil {
+		_ = os.Remove(tempPath)
+		return fmt.Errorf("write workspace marker: %w", err)
+	}
+	if err := os.Rename(tempPath, filepath.Join(dir, MarkerFileName)); err != nil {
+		_ = os.Remove(tempPath)
+		return fmt.Errorf("install workspace marker: %w", err)
+	}
+	return nil
+}
+
+// ensureDir creates the leaf directory (0700) when its parent exists and
+// verifies that it is a real directory owned by the current user. It does not
+// change an existing directory: permissions are set only after the directory
+// is accepted as a workspace, under the lock.
 func ensureDir(dir string) error {
 	parent := filepath.Dir(dir)
 	parentInfo, err := os.Lstat(parent)
@@ -215,7 +311,7 @@ func ensureDir(dir string) error {
 		return fmt.Errorf("workspace directory %q must not contain symlinks (parent resolves to %q)", dir, resolvedParent)
 	}
 
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.Mkdir(dir, 0o700); err != nil && !os.IsExist(err) {
 		return fmt.Errorf("create workspace directory %q: %w", dir, err)
 	}
 
@@ -237,9 +333,6 @@ func ensureDir(dir string) error {
 	if err := checkOwner(info); err != nil {
 		return fmt.Errorf("workspace directory %q: %w", dir, err)
 	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return fmt.Errorf("set workspace permissions on %q: %w", dir, err)
-	}
 	return nil
 }
 
@@ -254,7 +347,7 @@ func Cleanup(dir string) error {
 	for _, entry := range entries {
 		name := entry.Name()
 		path := filepath.Join(dir, name)
-		if name == LockFileName {
+		if name == LockFileName || name == MarkerFileName {
 			log.Printf("workspace: entry kept: %s", path)
 			continue
 		}

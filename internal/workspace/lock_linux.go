@@ -16,10 +16,20 @@ import (
 // ExtraFiles.
 func acquireLock(dir string) (*os.File, error) {
 	path := filepath.Join(dir, LockFileName)
-	// O_RDWR|O_CREATE never truncates an existing lock file.
-	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	// O_RDWR|O_CREATE never truncates an existing lock file. O_NOFOLLOW
+	// refuses a symlink in place of the lock file (ELOOP).
+	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open workspace lock %s: %w", path, err)
+	}
+	info, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, fmt.Errorf("inspect workspace lock %s: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		_ = file.Close()
+		return nil, fmt.Errorf("workspace lock %s must be a regular file", path)
 	}
 	for {
 		err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)

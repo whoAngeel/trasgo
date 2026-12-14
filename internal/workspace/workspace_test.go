@@ -27,6 +27,14 @@ func makeDir(t *testing.T, path string) {
 	}
 }
 
+// markedDir creates an initialized workspace directory, as an earlier Open
+// would have left it.
+func markedDir(t *testing.T, path string) {
+	t.Helper()
+	makeDir(t, path)
+	writeFile(t, filepath.Join(path, MarkerFileName), MarkerContent)
+}
+
 func writeFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
@@ -92,7 +100,7 @@ func TestOpenWhileLockedReturnsErrLockedAndKeepsEntries(t *testing.T) {
 
 func TestOpenRemovesPlantedExecutionDirectory(t *testing.T) {
 	dir := workspacePath(t)
-	makeDir(t, dir)
+	markedDir(t, dir)
 	jobDir := filepath.Join(dir, "trasgo-job-123")
 	makeDir(t, jobDir)
 	writeFile(t, filepath.Join(jobDir, "file"), "stale")
@@ -110,7 +118,7 @@ func TestOpenRemovesPlantedExecutionDirectory(t *testing.T) {
 
 func TestOpenKeepsUnknownLegacyAndLockEntries(t *testing.T) {
 	dir := workspacePath(t)
-	makeDir(t, dir)
+	markedDir(t, dir)
 	unknownFile := filepath.Join(dir, "unknown.txt")
 	writeFile(t, unknownFile, "keep")
 	unknownDir := filepath.Join(dir, "unknown-dir")
@@ -145,7 +153,7 @@ func TestOpenKeepsUnknownLegacyAndLockEntries(t *testing.T) {
 
 func TestOpenKeepsSymlinkNamedLikeJobDir(t *testing.T) {
 	dir := workspacePath(t)
-	makeDir(t, dir)
+	markedDir(t, dir)
 	outside := filepath.Join(t.TempDir(), "outside")
 	makeDir(t, outside)
 	outsideFile := filepath.Join(outside, "file")
@@ -268,7 +276,7 @@ func TestHelperHoldWorkspace(t *testing.T) {
 
 func TestOpenRecoversAfterSIGKILL(t *testing.T) {
 	dir := workspacePath(t)
-	makeDir(t, dir)
+	markedDir(t, dir)
 	unknown := filepath.Join(dir, "unknown.txt")
 	writeFile(t, unknown, "keep")
 
@@ -324,5 +332,106 @@ func TestOpenRecoversAfterSIGKILL(t *testing.T) {
 	}
 	if content, err := os.ReadFile(unknown); err != nil || string(content) != "keep" {
 		t.Fatalf("unknown file content = %q, err = %v; want intact", content, err)
+	}
+}
+
+func TestOpenInitializesNewAndEmptyDirectories(t *testing.T) {
+	created := workspacePath(t)
+	empty := workspacePath(t)
+	makeDir(t, empty)
+	if err := os.Chmod(empty, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, dir := range []string{created, empty} {
+		ws, err := Open(dir)
+		if err != nil {
+			t.Fatalf("Open(%q) error = %v", dir, err)
+		}
+		content, err := os.ReadFile(filepath.Join(dir, MarkerFileName))
+		if err != nil || string(content) != MarkerContent {
+			t.Fatalf("marker in %q = %q, err = %v; want %q", dir, content, err, MarkerContent)
+		}
+		info, err := os.Stat(dir)
+		if err != nil || info.Mode().Perm() != 0o700 {
+			t.Fatalf("mode of %q = %v, err = %v; want 0700", dir, info.Mode().Perm(), err)
+		}
+		if err := ws.Close(); err != nil {
+			t.Fatal(err)
+		}
+		// An initialized workspace reopens with its marker unchanged.
+		reopened, err := Open(dir)
+		if err != nil {
+			t.Fatalf("reopen %q error = %v", dir, err)
+		}
+		_ = reopened.Close()
+	}
+}
+
+func TestOpenRejectsUnmarkedNonEmptyDirectoryWithoutChanges(t *testing.T) {
+	dir := workspacePath(t)
+	makeDir(t, dir)
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	jobDir := filepath.Join(dir, "trasgo-job-1")
+	makeDir(t, jobDir)
+	writeFile(t, filepath.Join(dir, "data.txt"), "keep")
+
+	_, err := Open(dir)
+	if !errors.Is(err, ErrNotWorkspace) {
+		t.Fatalf("Open() error = %v, want ErrNotWorkspace", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("entries after rejected Open = %d, want 2 (nothing created or removed)", len(entries))
+	}
+	info, err := os.Stat(dir)
+	if err != nil || info.Mode().Perm() != 0o755 {
+		t.Fatalf("mode = %v, err = %v; want 0755 unchanged", info.Mode().Perm(), err)
+	}
+}
+
+func TestOpenRejectsInvalidMarker(t *testing.T) {
+	wrong := workspacePath(t)
+	makeDir(t, wrong)
+	writeFile(t, filepath.Join(wrong, MarkerFileName), "something else\n")
+
+	linked := workspacePath(t)
+	makeDir(t, linked)
+	target := filepath.Join(t.TempDir(), "marker")
+	writeFile(t, target, MarkerContent)
+	if err := os.Symlink(target, filepath.Join(linked, MarkerFileName)); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, dir := range []string{wrong, linked} {
+		if _, err := Open(dir); !errors.Is(err, ErrNotWorkspace) {
+			t.Fatalf("Open(%q) error = %v, want ErrNotWorkspace", dir, err)
+		}
+		if _, err := os.Lstat(filepath.Join(dir, LockFileName)); !os.IsNotExist(err) {
+			t.Fatalf("lock file created in rejected %q: err = %v", dir, err)
+		}
+	}
+}
+
+func TestOpenRejectsSymlinkLockFile(t *testing.T) {
+	dir := workspacePath(t)
+	markedDir(t, dir)
+	target := filepath.Join(t.TempDir(), "target")
+	writeFile(t, target, "outside")
+	if err := os.Symlink(target, filepath.Join(dir, LockFileName)); err != nil {
+		t.Fatal(err)
+	}
+
+	if ws, err := Open(dir); err == nil {
+		_ = ws.Close()
+		t.Fatal("Open() with a symlinked lock file error = nil, want error")
+	}
+	if content, err := os.ReadFile(target); err != nil || string(content) != "outside" {
+		t.Fatalf("symlink target = %q, err = %v; want untouched", content, err)
 	}
 }
