@@ -17,13 +17,15 @@ const (
 type Router struct {
 	simulation *Executor
 	python     *PythonExecutor
-	ocr        *PythonExecutor
+	ocr        Runner
 }
 
 // NewRouter builds a router. A nil python disables matmul and a nil ocr
 // disables ocr, so a worker without those runtimes keeps running simulation
-// jobs.
-func NewRouter(python, ocr *PythonExecutor) *Router {
+// jobs. The OCR runner may wrap the PaddleOCR runtime with the document
+// download step; a typed nil must never be passed, because Capabilities only
+// checks the interface value.
+func NewRouter(python *PythonExecutor, ocr Runner) *Router {
 	return &Router{simulation: New(), python: python, ocr: ocr}
 }
 

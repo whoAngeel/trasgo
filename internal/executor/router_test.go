@@ -103,8 +103,9 @@ func TestRouterKeepsRuntimesApart(t *testing.T) {
 func TestRouterCapabilitiesByRuntime(t *testing.T) {
 	helper := newHelperExecutor(t, "echo-request")
 	cases := []struct {
-		python, ocr *PythonExecutor
-		want        []string
+		python *PythonExecutor
+		ocr    Runner
+		want   []string
 	}{
 		{nil, nil, []string{"simulation"}},
 		{helper, nil, []string{"simulation", "matmul"}},

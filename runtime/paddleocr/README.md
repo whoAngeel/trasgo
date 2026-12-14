@@ -70,12 +70,22 @@ an explicit `operation_failed` error, never truncated.
 |---|---|
 | `WORKER_OCR_PYTHON` | absolute path of `runtime/paddleocr/.venv/bin/python` |
 | `WORKER_OCR_RUNTIME_DIR` | absolute path of `runtime/paddleocr` |
+| `WORKER_OCR_DOWNLOAD_ENDPOINT` | `scheme://host[:port]` of the RustFS object store; required when the OCR runtime is enabled |
+| `WORKER_OCR_ALLOW_INSECURE_HTTP` | `true`/`false` (default `false`); allows an `http://` endpoint, development only |
+| `WORKER_OCR_WORK_DIR` | base directory for OCR executions; defaults to `os.TempDir()/trasgo-ocr` and is created with `0700` |
 
-Both must be set together. At startup the worker runs `ocr` on `invoice_mx` (3 min timeout)
-and checks the result reports a GPU device, non-empty markdown and regions; on failure it
-exits before registering or consuming jobs. Only then is `ocr` announced. The coordinator
-accepts `ocr` jobs only when enabled explicitly:
-`COORDINATOR_ENABLED_JOB_TYPES=simulation,matmul,ocr` (the default stays `simulation,matmul`).
+The runtime variables must be set together. At startup the worker runs `ocr` on `invoice_mx`
+(3 min timeout) and checks the result reports a GPU device, non-empty markdown and regions; on
+failure it exits before registering or consuming jobs. The catalog (`invoice_mx`) is only for
+that startup smoke test and for the runtime's own tests: real OCR jobs need a ready document
+UUID as input, `{"document_id":"<uuid>"}`. The worker authorizes the download through
+`GetDocumentAccess` (job id plus lease), downloads the document into
+`WORKER_OCR_WORK_DIR`, and passes the local `file_path` to the runtime. Historical OCR jobs
+whose input has no `document_id` (for example `invoice_mx`) fail terminally as invalid input
+instead of running the catalog document or blocking the queue — but only once `ocr` is enabled
+in the coordinator. Only then is `ocr` announced. The coordinator accepts `ocr` jobs only when
+enabled explicitly: `COORDINATOR_ENABLED_JOB_TYPES=simulation,matmul,ocr` (the default stays
+`simulation,matmul`, so `ocr` stays out unless enabled).
 
 ## Tests
 

@@ -39,6 +39,21 @@ type Spec struct {
 	ContentType string
 }
 
+// StatusError reports a response whose status is not 2xx or 3xx. The code
+// lets callers tell an expired presigned URL (403) or a transient server
+// failure (429, 5xx) from a terminal rejection. It matches ErrHTTPStatus.
+type StatusError struct {
+	Code int
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("%s: %d", ErrHTTPStatus, e.Code)
+}
+
+func (e *StatusError) Is(target error) bool {
+	return target == ErrHTTPStatus
+}
+
 // Config configures a Downloader.
 type Config struct {
 	// AllowedEndpoint is scheme://host[:port] of the object store, e.g. https://s3.home.example
@@ -151,7 +166,7 @@ func (d *Downloader) Download(ctx context.Context, spec Spec) (path string, err 
 	case resp.StatusCode >= 300 && resp.StatusCode < 400:
 		return "", fmt.Errorf("download: %w: %s", ErrRedirect, resp.Status)
 	case resp.StatusCode != http.StatusOK:
-		return "", fmt.Errorf("download: %w: %s", ErrHTTPStatus, resp.Status)
+		return "", fmt.Errorf("download: %w", &StatusError{Code: resp.StatusCode})
 	}
 
 	file, err := os.CreateTemp(d.tempDir, "document-download-*")

@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/whoAngeel/worker/internal/executor"
+	"github.com/whoAngeel/worker/internal/executor/documentocr"
 )
 
 // Variables de entorno del runtime Python. Si WORKER_PYTHON y
@@ -35,6 +38,14 @@ const (
 	envOCRPython = "WORKER_OCR_PYTHON"
 	// Ruta absoluta de runtime/paddleocr.
 	envOCRRuntimeDir = "WORKER_OCR_RUNTIME_DIR"
+	// scheme://host[:port] del object store (RustFS) del que se descargan
+	// los documentos.
+	envOCRDownloadEndpoint = "WORKER_OCR_DOWNLOAD_ENDPOINT"
+	// "true"/"false". Solo desarrollo: permite un endpoint http://.
+	envOCRAllowInsecureHTTP = "WORKER_OCR_ALLOW_INSECURE_HTTP"
+	// Directorio base de las ejecuciones OCR. Por defecto
+	// os.TempDir()/trasgo-ocr.
+	envOCRWorkDir = "WORKER_OCR_WORK_DIR"
 
 	// La sonda carga los modelos y procesa el documento sintético
 	// invoice_mx; en la RTX 4070 tarda unos 10 s.
@@ -42,10 +53,19 @@ const (
 	ocrProbeInput   = `{"document_id": "invoice_mx"}`
 )
 
+// ocrConfig agrupa la configuración del runtime OCR y la descarga de
+// documentos.
+type ocrConfig struct {
+	Python            *executor.PythonConfig
+	Endpoint          string
+	AllowInsecureHTTP bool
+	WorkDir           string
+}
+
 // loadOCRConfig lee la configuración del runtime OCR. Devuelve nil si no
 // está habilitado. El runtime exige GPU por sí mismo: no hay variable de
 // dispositivo.
-func loadOCRConfig(getenv func(string) string) (*executor.PythonConfig, error) {
+func loadOCRConfig(getenv func(string) string) (*ocrConfig, error) {
 	python := getenv(envOCRPython)
 	dir := getenv(envOCRRuntimeDir)
 	if python == "" && dir == "" {
@@ -54,11 +74,69 @@ func loadOCRConfig(getenv func(string) string) (*executor.PythonConfig, error) {
 	if python == "" || dir == "" {
 		return nil, fmt.Errorf("%s and %s must be set together", envOCRPython, envOCRRuntimeDir)
 	}
-	return &executor.PythonConfig{
-		Python: python,
-		Dir:    dir,
-		Args:   []string{"-m", "ocr_runtime.runner"},
+
+	endpoint := strings.TrimSpace(getenv(envOCRDownloadEndpoint))
+	if endpoint == "" {
+		return nil, fmt.Errorf("%s is required when the OCR runtime is enabled", envOCRDownloadEndpoint)
+	}
+	allowInsecure, err := parseBoolEnv(getenv(envOCRAllowInsecureHTTP))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", envOCRAllowInsecureHTTP, err)
+	}
+	workDir, err := prepareOCRWorkDir(getenv(envOCRWorkDir))
+	if err != nil {
+		return nil, err
+	}
+
+	return &ocrConfig{
+		Python: &executor.PythonConfig{
+			Python: python,
+			Dir:    dir,
+			Args:   []string{"-m", "ocr_runtime.runner"},
+			Env:    []string{"TRASGO_OCR_WORK_DIR=" + workDir},
+		},
+		Endpoint:          endpoint,
+		AllowInsecureHTTP: allowInsecure,
+		WorkDir:           workDir,
 	}, nil
+}
+
+func parseBoolEnv(value string) (bool, error) {
+	switch strings.TrimSpace(strings.ToLower(value)) {
+	case "", "false":
+		return false, nil
+	case "true":
+		return true, nil
+	default:
+		return false, fmt.Errorf("must be true or false, got %q", value)
+	}
+}
+
+// prepareOCRWorkDir resolves, creates and validates the directory the Python
+// runtime accepts files from. It must be a real, absolute directory (never a
+// symlink) with 0700 permissions.
+func prepareOCRWorkDir(value string) (string, error) {
+	dir := strings.TrimSpace(value)
+	if dir == "" {
+		dir = filepath.Join(os.TempDir(), "trasgo-ocr")
+	}
+	if !filepath.IsAbs(dir) {
+		return "", fmt.Errorf("%s must be an absolute path, got %q", envOCRWorkDir, dir)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("%s: %w", envOCRWorkDir, err)
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", envOCRWorkDir, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return "", fmt.Errorf("%s must be a real directory, got %q", envOCRWorkDir, dir)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return "", fmt.Errorf("%s: %w", envOCRWorkDir, err)
+	}
+	return dir, nil
 }
 
 // loadPythonConfig lee la configuración del runtime. Devuelve nil si el
@@ -90,12 +168,12 @@ func loadPythonConfig(getenv func(string) string) (*executor.PythonConfig, error
 // los modelos o la GPU no están disponibles, el worker no arranca en lugar
 // de aceptar jobs que fallarían. Las dos configuraciones se validan antes de
 // ejecutar cualquier sonda.
-func newRouter(ctx context.Context, getenv func(string) string) (*executor.Router, error) {
+func newRouter(ctx context.Context, getenv func(string) string, access documentocr.AccessClient) (*executor.Router, error) {
 	pythonConfig, err := loadPythonConfig(getenv)
 	if err != nil {
 		return nil, err
 	}
-	ocrConfig, err := loadOCRConfig(getenv)
+	ocrSettings, err := loadOCRConfig(getenv)
 	if err != nil {
 		return nil, err
 	}
@@ -104,10 +182,32 @@ func newRouter(ctx context.Context, getenv func(string) string) (*executor.Route
 	if err != nil {
 		return nil, err
 	}
-	ocr, err := startOCRRuntime(ctx, ocrConfig)
+
+	var ocrPythonConfig *executor.PythonConfig
+	if ocrSettings != nil {
+		ocrPythonConfig = ocrSettings.Python
+	}
+	ocrRuntime, err := startOCRRuntime(ctx, ocrPythonConfig)
 	if err != nil {
 		return nil, err
 	}
+
+	// Keep the router field a nil interface when OCR is disabled: a typed nil
+	// would make Capabilities announce ocr.
+	var ocr executor.Runner
+	if ocrRuntime != nil {
+		ocr, err = documentocr.New(documentocr.Config{
+			Access:            access,
+			Runtime:           ocrRuntime,
+			AllowedEndpoint:   ocrSettings.Endpoint,
+			AllowInsecureHTTP: ocrSettings.AllowInsecureHTTP,
+			WorkDir:           ocrSettings.WorkDir,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("ocr document download configuration: %w", err)
+		}
+	}
+
 	return executor.NewRouter(matmul, ocr), nil
 }
 

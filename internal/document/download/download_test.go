@@ -164,6 +164,10 @@ func TestDownloadHTTPError(t *testing.T) {
 	if !errors.Is(err, ErrHTTPStatus) {
 		t.Fatalf("Download() error = %v, want ErrHTTPStatus", err)
 	}
+	var statusErr *StatusError
+	if !errors.As(err, &statusErr) || statusErr.Code != http.StatusForbidden {
+		t.Fatalf("Download() status error = %#v, want code %d", statusErr, http.StatusForbidden)
+	}
 	if strings.Contains(err.Error(), "X-Amz-Signature") {
 		t.Fatalf("error leaks the query: %v", err)
 	}

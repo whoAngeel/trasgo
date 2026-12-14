@@ -197,6 +197,11 @@ func (c *Consumer) executeAndCommit(
 		ID:    assignment.GetJobId(),
 		Type:  assignment.GetJobType(),
 		Input: assignment.GetInput(),
+		Lease: executor.Lease{
+			WorkerID: ref.GetWorkerId(),
+			Attempt:  ref.GetAttempt(),
+			Token:    ref.GetToken(),
+		},
 	}
 
 	log.Printf(
@@ -228,6 +233,21 @@ func (c *Consumer) executeAndCommit(
 			errors.Is(execErr, context.DeadlineExceeded)) {
 		log.Printf(
 			"consumer: execution interrupted worker=%s job_id=%s duration=%s err=%v",
+			c.config.WorkerID,
+			jobID,
+			execDuration,
+			execErr,
+		)
+		return errExecutionInterrupted
+	}
+
+	// Fallo temporal de infraestructura o pérdida de autorización: el job no
+	// se falla ni se confirma. La expiración del lease y la reentrega lo
+	// reintentan.
+	if errors.Is(execErr, executor.ErrRetryable) ||
+		errors.Is(execErr, executor.ErrLeaseLost) {
+		log.Printf(
+			"consumer: execution deferred worker=%s job_id=%s duration=%s err=%v",
 			c.config.WorkerID,
 			jobID,
 			execDuration,

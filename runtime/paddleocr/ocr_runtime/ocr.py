@@ -1,9 +1,16 @@
-"""The `ocr` operation: PaddleOCR-VL-1.8 on one catalog document, on the GPU.
+"""The `ocr` operation: PaddleOCR-VL-1.8 on one document, on the GPU.
 
-Input (the IPC `input` string): {"document_id": "<id>"}. The id is resolved
-only through documents/catalog.json; paths, URLs and inline images are not
-accepted. Everything that can be checked without paddle (input, catalog,
-image limits, prepared models) is checked before paddle is imported.
+Input (the IPC `input` string), built by the Go worker, never by clients:
+
+- {"document_id": "<uuid>", "file_path": "<abs path>"}: a file the worker
+  downloaded. The path must resolve (symlinks included) inside the directory
+  named by TRASGO_OCR_WORK_DIR; without that variable local files are refused.
+- {"document_id": "<id>"}: a documents/catalog.json entry, kept only for the
+  startup smoke test and tests.
+
+URLs and inline images are not accepted. Everything that can be checked
+without paddle (input, file location, image limits, prepared models) is
+checked before paddle is imported.
 """
 
 from __future__ import annotations
@@ -28,6 +35,7 @@ DOCUMENTS_DIR = ROOT / "documents"
 MODELS_DIR = ROOT / "models"
 
 DOCUMENT_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+WORK_DIR_ENV = "TRASGO_OCR_WORK_DIR"
 
 # Conservative input limits (stage 9.5.2). A letter page scanned at 300 dpi is
 # about 2550x3300 = 8.4 MP; the 4096 px side and 12 MP caps leave room for
@@ -65,20 +73,45 @@ LAYOUT_MODEL = Model(
 MODELS = (VL_MODEL, LAYOUT_MODEL)
 
 
-def parse_input(raw: str) -> str:
+def parse_input(raw: str) -> tuple[str, str | None]:
     try:
         data = json.loads(raw)
     except json.JSONDecodeError as exc:
         raise InvalidInput("ocr input must be a JSON object") from exc
     if not isinstance(data, dict):
         raise InvalidInput("ocr input must be a JSON object")
-    unknown = sorted(set(data) - {"document_id"})
+    unknown = sorted(set(data) - {"document_id", "file_path"})
     if unknown:
         raise InvalidInput(f"unknown ocr input fields: {', '.join(unknown)}")
     document_id = data.get("document_id")
     if not isinstance(document_id, str) or not DOCUMENT_ID.fullmatch(document_id):
         raise InvalidInput("document_id must match [a-z0-9][a-z0-9_-]{0,63}")
-    return document_id
+    file_path = data.get("file_path")
+    if file_path is not None and (not isinstance(file_path, str) or not file_path):
+        raise InvalidInput("file_path must be a non-empty string")
+    return document_id, file_path
+
+
+def resolve_local_file(file_path: str, work_dir: str | None = None) -> Path:
+    """Return the real path of a worker-prepared file inside the work dir.
+
+    The path is resolved with symlinks, so a link (or `..`) pointing outside
+    the work directory is rejected like any other outside path.
+    """
+    work_dir = work_dir if work_dir is not None else os.environ.get(WORK_DIR_ENV)
+    if not work_dir:
+        raise InvalidInput("local files are not enabled")
+    path = Path(file_path)
+    if not path.is_absolute():
+        raise InvalidInput("file_path must be absolute")
+    try:
+        base = Path(work_dir).resolve(strict=True)
+        resolved = path.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise InvalidInput("file_path is not available") from exc
+    if resolved == base or not resolved.is_relative_to(base) or not resolved.is_file():
+        raise InvalidInput("file_path is outside the work directory")
+    return resolved
 
 
 def resolve_document(document_id: str, documents_dir: Path | None = None) -> Path:
@@ -260,8 +293,8 @@ ENGINE = PaddleEngine
 
 def ocr(raw_input: str) -> str:
     started = time.perf_counter()
-    document_id = parse_input(raw_input)
-    image_path = resolve_document(document_id)
+    document_id, file_path = parse_input(raw_input)
+    image_path = resolve_local_file(file_path) if file_path else resolve_document(document_id)
     image = validate_image(image_path)
     model_dirs = check_models()
 

@@ -117,7 +117,7 @@ func main() {
 	)
 	defer stop()
 
-	router, err := newRouter(ctx, os.Getenv)
+	router, err := newRouter(ctx, os.Getenv, client)
 	if err != nil {
 		log.Fatalf("executor setup failed: %v", err)
 	}

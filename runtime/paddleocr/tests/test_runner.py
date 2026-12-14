@@ -195,3 +195,38 @@ def _png(path, width, height):
     from PIL import Image
 
     Image.new("L", (width, height), 255).save(path, "PNG")
+
+
+def test_local_file_inside_work_dir_is_processed(prepared_models, tmp_path, monkeypatch):
+    work = tmp_path / "work"
+    (work / "ocr-job-1").mkdir(parents=True)
+    image = work / "ocr-job-1" / "document-download-1"
+    image.write_bytes((ROOT / "documents" / "invoice_mx.png").read_bytes())
+    monkeypatch.setenv(ocr_module.WORK_DIR_ENV, str(work))
+    monkeypatch.setattr(ocr_module, "ENGINE", FakeEngine)
+    doc_id = "8b0f3c1e-1111-4222-8333-944444444444"
+    response, code = run(request(input_=json.dumps({"document_id": doc_id, "file_path": str(image)})))
+    assert code == 0, response
+    assert json.loads(response["result"])["document_id"] == doc_id
+
+
+def test_local_file_outside_work_dir_is_rejected(tmp_path, monkeypatch):
+    work = tmp_path / "work"
+    work.mkdir()
+    outside = tmp_path / "secret.png"
+    outside.write_bytes(b"x")
+    (work / "link.png").symlink_to(outside)
+    monkeypatch.setenv(ocr_module.WORK_DIR_ENV, str(work))
+    monkeypatch.setattr(ocr_module, "ENGINE", None)
+    for path in [str(outside), str(work / "link.png"), str(work / ".." / "secret.png"), "secret.png", str(work)]:
+        response, code = run(request(input_=json.dumps({"document_id": "doc", "file_path": path})))
+        assert code == 1 and response["error"]["code"] == "invalid_input", path
+
+
+def test_local_files_need_the_work_dir(tmp_path, monkeypatch):
+    image = tmp_path / "a.png"
+    image.write_bytes(b"x")
+    monkeypatch.delenv(ocr_module.WORK_DIR_ENV, raising=False)
+    monkeypatch.setattr(ocr_module, "ENGINE", None)
+    response, code = run(request(input_=json.dumps({"document_id": "doc", "file_path": str(image)})))
+    assert code == 1 and response["error"]["code"] == "invalid_input"
