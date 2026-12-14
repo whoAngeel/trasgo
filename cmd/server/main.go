@@ -219,6 +219,14 @@ func run() error {
 	)
 	defer stop()
 
+	// La configuración de tipos habilitados se valida antes de abrir
+	// recursos: un valor inválido impide arrancar el coordinador.
+	enabledTypes, err := loadEnabledJobTypes(os.LookupEnv)
+	if err != nil {
+		return err
+	}
+	log.Printf("enabled job types: %s", joinTypes(enabledTypes, ","))
+
 	// El almacenamiento debe estar disponible antes de aceptar trabajos.
 	// Si la apertura o una migración fallan, no se abren los servidores.
 	db, err := openStorage(ctx)
@@ -231,6 +239,18 @@ func run() error {
 	defer func() { _ = db.Close() }()
 
 	repository := sqlite.NewJobStore(db)
+
+	// Reporte de jobs históricos incompatibles: solo advierte. No cambia
+	// estados ni confirma mensajes de JetStream; un fallo de la consulta
+	// tampoco impide arrancar, porque el reporte es informativo.
+	warnings, err := incompatibleJobWarnings(ctx, repository, enabledTypes)
+	if err != nil {
+		log.Printf("WARNING: could not check incompatible jobs: %v", err)
+	}
+	for _, w := range warnings {
+		log.Printf("WARNING: %s", w)
+	}
+
 	outboxRepository := sqlite.NewOutboxStore(db)
 	registry := worker.NewRegistry()
 
@@ -290,7 +310,10 @@ func run() error {
 		return fmt.Errorf("create outbox relay: %w", err)
 	}
 
-	router := httpapi.New(repository, registry, workerTTL)
+	router := httpapi.New(
+		repository, registry, workerTTL,
+		httpapi.WithEnabledJobTypes(enabledTypes),
+	)
 	httpServer := &http.Server{
 		Addr:              "127.0.0.1:3051",
 		Handler:           router,

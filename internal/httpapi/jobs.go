@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -31,6 +32,18 @@ func (a *API) createJob(c *gin.Context) {
 		return
 	}
 
+	// Admisión: un tipo conocido pero no habilitado se rechaza antes de
+	// crear el job y su evento de outbox. Un tipo desconocido sigue el
+	// contrato existente de job.New (400 "invalid job").
+	if jobType := job.Type(req.Type); !a.isTypeEnabled(jobType) {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{
+			"error": fmt.Sprintf(
+				"job type %q is not enabled in this deployment", jobType,
+			),
+		})
+		return
+	}
+
 	j, err := job.New(
 		job.Type(req.Type),
 		req.Input,
@@ -51,6 +64,19 @@ func (a *API) createJob(c *gin.Context) {
 	c.JSON(
 		http.StatusAccepted, toJobResponse(j),
 	)
+}
+
+// isTypeEnabled indica si t puede admitirse. Solo devuelve false para tipos
+// conocidos por el dominio que no están habilitados; los desconocidos se
+// dejan pasar para que job.New los rechace con su error de siempre.
+func (a *API) isTypeEnabled(t job.Type) bool {
+	if a.enabledTypes == nil || !job.IsKnownType(t) {
+		return true
+	}
+
+	_, ok := a.enabledTypes[t]
+
+	return ok
 }
 
 func (a *API) getJob(c *gin.Context) {

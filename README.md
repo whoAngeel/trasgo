@@ -31,3 +31,6 @@ watch -n 2 'grpcurl -plaintext \
   worker.v1.WorkerService/GetWorker'
 
 ```
+### Tipos de job habilitados
+`COORDINATOR_ENABLED_JOB_TYPES` (por defecto `simulation,matmul`) controla qué
+tipos admite `POST /api/v1/jobs`. Ver [docs/job-types.md](docs/job-types.md).
