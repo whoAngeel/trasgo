@@ -227,6 +227,17 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	// The REST authentication is validated before any resource as well.
+	apiAuth, err := loadAPIAuth(os.Getenv, httpAddr)
+	if err != nil {
+		return err
+	}
+	if apiAuth.Insecure {
+		log.Printf(
+			"WARNING: REST API authentication is disabled on %s (loopback development only)",
+			httpAddr,
+		)
+	}
 	if grpcSettings.Insecure {
 		log.Printf(
 			"WARNING: gRPC mutual TLS is disabled; serving without client authentication on %s (loopback development only)",
@@ -336,11 +347,14 @@ func run() error {
 	}
 
 	documentStore := sqlite.NewDocumentStore(db)
-	router := httpapi.New(
-		repository, registry, workerTTL,
+	routerOptions := []httpapi.Option{
 		httpapi.WithEnabledJobTypes(enabledTypes),
 		httpapi.WithDocuments(document.NewService(documentStore, objects)),
-	)
+	}
+	if !apiAuth.Insecure {
+		routerOptions = append(routerOptions, httpapi.WithAuthToken(apiAuth.Token))
+	}
+	router := httpapi.New(repository, registry, workerTTL, routerOptions...)
 
 	stopReconciler, err := startDocumentReconciler(ctx, documentStore, objects)
 	if err != nil {
@@ -348,7 +362,7 @@ func run() error {
 	}
 	defer stopReconciler()
 	httpServer := &http.Server{
-		Addr:              "127.0.0.1:3051",
+		Addr:              httpAddr,
 		Handler:           router,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,

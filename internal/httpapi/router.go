@@ -22,6 +22,9 @@ type API struct {
 
 	// documents is nil when the document endpoints are not wired.
 	documents *document.Service
+
+	// authToken protects /api/v1 when set (see WithAuthToken).
+	authToken []byte
 }
 
 // Option configura opcionalmente el API HTTP.
@@ -59,6 +62,10 @@ func New(
 	}
 
 	router := gin.New()
+	// The coordinator listens on loopback and no reverse proxy is configured
+	// yet: forwarded headers (X-Forwarded-For, X-Real-IP) are never trusted
+	// for the client IP.
+	_ = router.SetTrustedProxies(nil)
 
 	router.Use(gin.Logger())
 	router.Use(gin.Recovery())
@@ -66,6 +73,9 @@ func New(
 	router.GET("/health", api.health)
 
 	v1 := router.Group("/api/v1")
+	if len(api.authToken) > 0 {
+		v1.Use(requireBearerToken(api.authToken))
+	}
 
 	v1.POST("/jobs", api.createJob)
 	v1.GET("/jobs", api.listJobs)
