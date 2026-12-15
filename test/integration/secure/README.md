@@ -72,7 +72,7 @@ prueba) después de copiar `evidence.log`.
 | # | Comprobación |
 | --- | --- |
 | 1 | NATS, coordinador y worker arrancan en modo seguro: el worker se registra por mTLS, REST sin token responde `401` y ningún componente registra un modo inseguro. |
-| 2 | Se sube por REST un PNG sintético (`trasgo-it-<run>.png`, texto fijo sin datos reales): queda `ready` con el SHA-256 local. |
+| 2 | Se sube por REST un PNG sintético (`trasgo-it-<run>.png`, página A4 a 300 dpi llena de filas generadas, sin datos reales): queda `ready` con el SHA-256 local. |
 | 3 | Job OCR `job1`: termina `completed`, y el consumer de JetStream queda sin ACK pendientes (`ack_floor` igual a `delivered`). |
 | 4 | Se crean `job2` y `job3`; con `job2` en `running` se pide `paused` por REST. |
 | 5 | `GET /workers/desktop-01` informa `applied_mode=paused` con la revisión pedida, `current=true` y `state=busy` mientras `job2` sigue `running`. |
@@ -104,8 +104,10 @@ URLs prefirmadas ni la object key más allá de su forma
 - **Latencia observable:** el modo aplicado se ve en REST en el heartbeat
   siguiente al ack que lo entrega, así que la observación puede tardar hasta
   dos intervalos de heartbeat (unos 20 s). El escenario 5 solo puede
-  observarse si `job2` dura más que eso; si termina antes, el escenario se
-  reporta `FAIL` con ese motivo, sin cambiar tiempos para forzarlo.
+  observarse si `job2` dura más que eso. Por eso el documento es una página
+  densa: con una página corta, la inferencia tardó unos 6 s y el escenario 5
+  falló. Si aun así el job termina antes, el escenario se reporta `FAIL` con
+  ese motivo, sin cambiar tiempos para forzarlo.
 - **Recuperación tras SIGKILL:** el job interrumpido se recupera por
   reentrega de JetStream (AckWait de 30 s) o por el reaper al vencer el lease
   (30 s).

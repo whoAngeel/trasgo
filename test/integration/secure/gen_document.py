@@ -3,19 +3,29 @@
 Usage: python3 -I gen_document.py <output.png> <run-id>
 
 Standard library only: the text is drawn with a built-in 5x7 bitmap font
-scaled up. The document contains only fixed synthetic text and the run id,
-so the object stored in RustFS can be identified and contains no real data.
+scaled up. The document contains only synthetic text and the run id, so the
+object stored in RustFS can be identified and contains no real data.
+
+The page is an A4 sheet at 300 dpi filled with text, so one OCR job lasts
+long enough to observe a pause while the worker is busy (two heartbeat
+intervals) without changing any timing of the system.
 """
 
 import struct
 import sys
 import zlib
 
-WIDTH, HEIGHT = 1240, 1754
-SCALE = 5  # one font pixel becomes SCALE x SCALE image pixels
+WIDTH, HEIGHT = 2480, 3508  # A4 at 300 dpi, under the 12 MP upload limit
+SCALE = 4  # one font pixel becomes SCALE x SCALE image pixels
 ADVANCE = 6 * SCALE  # 5 columns plus 1 column of spacing
-LINE_HEIGHT = 12 * SCALE
-LEFT, TOP = 80, 120
+LINE_HEIGHT = 11 * SCALE
+LEFT, TOP = 120, 160
+COLUMNS = (WIDTH - 2 * LEFT) // ADVANCE
+WORDS = [
+    "WIDGET", "BOLT", "PANEL", "CABLE", "SENSOR", "VALVE", "FRAME", "GEAR",
+    "PUMP", "MODULE", "BRACKET", "FILTER", "SWITCH", "ROTOR", "SPRING",
+    "HOUSING", "LEVER", "COVER", "SHAFT", "SEAL",
+]
 
 FONT = {
     " ": ["00000"] * 7,
@@ -98,11 +108,19 @@ def main() -> None:
         f"RUN {run_id}",
         "SYNTHETIC DOCUMENT - NO REAL DATA",
         "",
-        "ITEM          QTY    PRICE",
-        "WIDGET A        2    10.00",
-        "WIDGET B        1    25.50",
-        "TOTAL                45.50",
+        "LINE  ITEM                 CODE      QTY     PRICE     AMOUNT",
     ]
+    # Deterministic synthetic rows until the page is full.
+    rows = (HEIGHT - TOP - 120) // LINE_HEIGHT - len(lines)
+    total = 0
+    for n in range(1, rows + 1):
+        item = f"{WORDS[n % len(WORDS)]} {WORDS[(n * 7) % len(WORDS)]}"
+        qty = n % 9 + 1
+        price = (n * 37) % 900 + 10
+        total += qty * price
+        line = f"{n:04d}  {item:<20} X{(n * 7919) % 100000:05d}  {qty:>3}  {price:>8}.00  {qty * price:>8}.00"
+        lines.append(line[:COLUMNS])
+    lines[-1] = f"TOTAL {total}.00"
     pixels = bytearray(b"\xff" * (WIDTH * HEIGHT))
     for n, line in enumerate(lines):
         draw_text(pixels, LEFT, TOP + n * LINE_HEIGHT, line)
