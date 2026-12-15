@@ -370,6 +370,7 @@ func run() error {
 	routerOptions := []httpapi.Option{
 		httpapi.WithEnabledJobTypes(enabledTypes),
 		httpapi.WithDocuments(document.NewService(documentStore, objects)),
+		httpapi.WithWorkerControl(sqlite.NewWorkerControlStore(db)),
 	}
 	if !apiAuth.Insecure {
 		routerOptions = append(routerOptions, httpapi.WithAuthToken(apiAuth.Token))

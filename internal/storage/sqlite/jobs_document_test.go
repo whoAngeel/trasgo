@@ -73,8 +73,8 @@ func TestMigrationAddJobDocumentIDKeepsHistoricalJobs(t *testing.T) {
 	if err := Migrate(context.Background(), db); err != nil {
 		t.Fatalf("Migrate() error = %v", err)
 	}
-	if got := dbVersion(t, db); got != 5 {
-		t.Fatalf("goose version = %d, want 5", got)
+	if got := dbVersion(t, db); got != latestSchemaVersion {
+		t.Fatalf("goose version = %d, want %d", got, latestSchemaVersion)
 	}
 
 	for _, tc := range []struct{ id, typ, input string }{

@@ -9,7 +9,7 @@ import (
 )
 
 // latestSchemaVersion is the version Migrate reaches.
-const latestSchemaVersion = 5
+const latestSchemaVersion = 6
 
 func dbVersion(t *testing.T, db *sql.DB) int64 {
 	t.Helper()

@@ -8,6 +8,7 @@ import (
 	"github.com/whoAngeel/worker/internal/document"
 	"github.com/whoAngeel/worker/internal/job"
 	"github.com/whoAngeel/worker/internal/worker"
+	"github.com/whoAngeel/worker/internal/workercontrol"
 )
 
 type API struct {
@@ -25,6 +26,9 @@ type API struct {
 
 	// authToken protects /api/v1 when set (see WithAuthToken).
 	authToken []byte
+
+	// workerControl is nil when the desired availability endpoints are not wired.
+	workerControl workercontrol.Repository
 }
 
 // Option configura opcionalmente el API HTTP.
@@ -86,6 +90,8 @@ func New(
 
 	v1.GET("/workers", api.listWorkers)
 	v1.GET("/workers/:id", api.getWorker)
+	v1.GET("/workers/:id/availability", api.getWorkerAvailability)
+	v1.PUT("/workers/:id/availability", api.putWorkerAvailability)
 
 	return router
 }
