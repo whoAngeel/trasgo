@@ -1,0 +1,47 @@
+# Trasgo coordinator on apps01.
+# Install: /etc/systemd/system/trasgo-coordinator.service
+# Requires: system user "trasgo", /opt/trasgo/current/bin/trasgo-coordinator,
+# /etc/trasgo/coordinator.env (root:root 0600) and the gRPC certificates.
+#
+# It does not depend on any worker: it starts and serves the API while the
+# desktop is off. NATS is wanted, not required: if the broker is down the
+# coordinator exits and systemd restarts it.
+[Unit]
+Description=Trasgo coordinator (REST, gRPC mTLS, SQLite)
+Documentation=file:///opt/trasgo/current/docs/deployment.md
+After=network-online.target trasgo-nats.service
+Wants=network-online.target trasgo-nats.service
+
+[Service]
+Type=simple
+User=trasgo
+Group=trasgo
+EnvironmentFile=/etc/trasgo/coordinator.env
+# SQLite database and WAL files: /var/lib/trasgo (WORKER_DB_PATH).
+StateDirectory=trasgo
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/trasgo
+ExecStart=/opt/trasgo/current/bin/trasgo-coordinator
+# SIGTERM: graceful shutdown of gRPC and REST, then SQLite is closed.
+KillSignal=SIGTERM
+TimeoutStopSec=60
+Restart=on-failure
+RestartSec=5s
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

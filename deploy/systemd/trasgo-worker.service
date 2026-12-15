@@ -1,0 +1,56 @@
+# Trasgo GPU worker on the desktop.
+# Install: /etc/systemd/system/trasgo-worker.service
+# Requires: system user "trasgo-worker" (no login, no sudo), the NVIDIA
+# driver, /opt/trasgo/current/bin/trasgo-worker, the Python runtimes under
+# /opt/trasgo/runtime, /etc/trasgo/worker.env (root:root 0600) and the
+# worker certificates.
+#
+# Stopping the service interrupts a running job: the delivery stays
+# unacknowledged and is recovered by redelivery or the lease reaper. For
+# planned maintenance pause the worker through the REST API first and wait
+# until it reports PAUSED.
+[Unit]
+Description=Trasgo GPU worker (desktop-01)
+Documentation=file:///opt/trasgo/current/docs/deployment.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=trasgo-worker
+Group=trasgo-worker
+# NVIDIA device nodes (/dev/nvidia*) are usually world-accessible; the video
+# group covers distributions that restrict them.
+SupplementaryGroups=video
+EnvironmentFile=/etc/trasgo/worker.env
+# Private state: HOME for the Python runtimes and the OCR workspace
+# (WORKER_OCR_WORK_DIR), mode 0700 and no symlinks in the path.
+StateDirectory=trasgo-worker
+StateDirectoryMode=0700
+Environment=HOME=/var/lib/trasgo-worker
+WorkingDirectory=/var/lib/trasgo-worker
+ExecStart=/opt/trasgo/current/bin/trasgo-worker
+# SIGTERM to the worker only; it ends the Python runtime it started
+# (parent-death signal). Anything left is killed after TimeoutStopSec.
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=10s
+
+# GPU access needs the real /dev and executable memory for the CUDA
+# runtime: no PrivateDevices and no MemoryDenyWriteExecute.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
