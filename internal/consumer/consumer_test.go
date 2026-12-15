@@ -2,19 +2,15 @@ package consumer
 
 import (
 	"context"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/nats-io/nats.go"
 )
 
 func TestConfigWithDefaults(t *testing.T) {
 	got := Config{WorkerID: "desktop-01"}.withDefaults()
 
-	if got.NATSURL != nats.DefaultURL {
-		t.Errorf("NATSURL = %q, want %q", got.NATSURL, nats.DefaultURL)
-	}
 	if got.CoordinatorAddr != defaultCoordinatorAddr {
 		t.Errorf(
 			"CoordinatorAddr = %q, want %q",
@@ -57,7 +53,6 @@ func TestConfigWithDefaults(t *testing.T) {
 func TestConfigWithDefaultsKeepsExplicitValues(t *testing.T) {
 	input := Config{
 		WorkerID:           "desktop-01",
-		NATSURL:            "nats://broker:4222",
 		CoordinatorAddr:    "coordinator:50051",
 		FetchWait:          time.Second,
 		RPCTimeout:         2 * time.Second,
@@ -215,5 +210,12 @@ func TestCloseIsIdempotent(t *testing.T) {
 	}
 	if err := c.Close(); err != nil {
 		t.Fatalf("segundo Close() error = %v, want nil", err)
+	}
+}
+
+func TestOpenNATSRequiresConfiguration(t *testing.T) {
+	_, _, err := openNATS(context.Background(), Config{WorkerID: "desktop-01"})
+	if err == nil || !strings.Contains(err.Error(), "NATS configuration is required") {
+		t.Fatalf("openNATS() error = %v, want missing configuration error", err)
 	}
 }

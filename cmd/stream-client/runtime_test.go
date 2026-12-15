@@ -427,6 +427,39 @@ func TestNewRouterFailsWhenOCRFailsEvenIfMatmulIsReady(t *testing.T) {
 	}
 }
 
+func TestLoadNATSConfig(t *testing.T) {
+	config, err := loadNATSConfig(env(map[string]string{
+		"WORKER_NATS_URL":      "tls://broker.internal:4222",
+		"WORKER_NATS_USER":     "worker",
+		"WORKER_NATS_PASSWORD": "secret-value",
+		"WORKER_NATS_CA":       "/etc/trasgo/nats/ca.crt",
+	}))
+	if err != nil {
+		t.Fatalf("loadNATSConfig() error = %v", err)
+	}
+	if config.URL != "tls://broker.internal:4222" || config.User != "worker" ||
+		config.Password != "secret-value" || config.CAFile != "/etc/trasgo/nats/ca.crt" ||
+		config.Insecure {
+		t.Fatalf("config = %+v", config)
+	}
+
+	insecure, err := loadNATSConfig(env(map[string]string{
+		"WORKER_NATS_INSECURE": "true",
+	}))
+	if err != nil {
+		t.Fatalf("loadNATSConfig(insecure) error = %v", err)
+	}
+	if !insecure.Insecure || insecure.URL != "nats://127.0.0.1:4222" {
+		t.Fatalf("insecure config = %+v", insecure)
+	}
+
+	if _, err := loadNATSConfig(env(map[string]string{
+		"WORKER_NATS_USER": "worker",
+	})); err == nil || !strings.Contains(err.Error(), "WORKER_NATS_PASSWORD") {
+		t.Fatalf("loadNATSConfig(incomplete) error = %v, want missing WORKER_NATS_PASSWORD", err)
+	}
+}
+
 func TestValidateWorkerIdentity(t *testing.T) {
 	ca, err := grpctlstest.NewAuthority()
 	if err != nil {

@@ -14,6 +14,7 @@ import (
 	"github.com/whoAngeel/worker/internal/executor"
 	"github.com/whoAngeel/worker/internal/executor/documentocr"
 	"github.com/whoAngeel/worker/internal/grpctls"
+	"github.com/whoAngeel/worker/internal/natsconn"
 	"github.com/whoAngeel/worker/internal/workspace"
 )
 
@@ -136,6 +137,12 @@ func validateWorkerIdentity(
 	}
 
 	return nil
+}
+
+// loadNATSConfig reads and validates WORKER_NATS_* before the worker opens any
+// connection.
+func loadNATSConfig(getenv func(string) string) (natsconn.Config, error) {
+	return natsconn.Load(getenv, "WORKER")
 }
 
 func parseBoolEnv(value string) (bool, error) {

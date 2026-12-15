@@ -10,6 +10,7 @@ import (
 	"github.com/whoAngeel/worker/internal/availability"
 	"github.com/whoAngeel/worker/internal/consumer"
 	"github.com/whoAngeel/worker/internal/executor"
+	"github.com/whoAngeel/worker/internal/natsconn"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -35,6 +36,7 @@ func runWorker(
 	req *pb.RegisterWorkerRequest,
 	exec *executor.Router,
 	ctrl *availability.Controller,
+	natsConfig natsconn.Config,
 ) error {
 	const (
 		initialBackoff = time.Second
@@ -80,6 +82,7 @@ func runWorker(
 						WorkerID:     req.GetWorkerId(),
 						Executor:     exec,
 						Availability: ctrl,
+						NATS:         natsConfig,
 					},
 					client,
 				)

@@ -17,6 +17,7 @@ import (
 	"github.com/whoAngeel/worker/internal/availability"
 	"github.com/whoAngeel/worker/internal/executor"
 	"github.com/whoAngeel/worker/internal/messaging"
+	"github.com/whoAngeel/worker/internal/natsconn"
 )
 
 const (
@@ -41,10 +42,14 @@ const (
 type Config struct {
 	WorkerID string
 
-	// NATSURL y CoordinatorAddr permiten apuntar a otro entorno. Si quedan
-	// vacíos se usan nats.DefaultURL y localhost:50051.
-	NATSURL         string
+	// CoordinatorAddr permite apuntar a otro entorno. Si queda vacío se usa
+	// localhost:50051.
 	CoordinatorAddr string
+
+	// NATS is the validated connection configuration (natsconn.Load). It is
+	// required: a zero value is rejected instead of guessing a URL or reading
+	// the environment.
+	NATS natsconn.Config
 
 	// TransportCredentials autentica la conexión con el coordinador. Open lo
 	// exige: el llamador construye credenciales TLS con
@@ -106,9 +111,6 @@ func (c Config) Validate() error {
 }
 
 func (c Config) withDefaults() Config {
-	if c.NATSURL == "" {
-		c.NATSURL = nats.DefaultURL
-	}
 	if c.CoordinatorAddr == "" {
 		c.CoordinatorAddr = defaultCoordinatorAddr
 	}
@@ -295,15 +297,34 @@ func openNATS(
 	ctx context.Context,
 	config Config,
 ) (*nats.Conn, jetstream.Consumer, error) {
-	nc, err := nats.Connect(
-		config.NATSURL,
-		nats.Name(config.WorkerID),
-		nats.Timeout(natsConnectTimeout),
+	natsConfig := config.NATS
+	if natsConfig == (natsconn.Config{}) {
+		return nil, nil, errors.New("consumer: NATS configuration is required")
+	}
+
+	natsOptions, err := natsconn.Options(
+		natsConfig,
+		config.WorkerID,
+		natsconn.WorkerInboxPrefix,
 	)
 	if err != nil {
 		return nil, nil, fmt.Errorf(
-			"connect nats %q: %w",
-			config.NATSURL,
+			"configure nats %s: %w",
+			natsconn.Redacted(natsConfig),
+			err,
+		)
+	}
+
+	connectOptions := []nats.Option{
+		nats.Name(config.WorkerID),
+		nats.Timeout(natsConnectTimeout),
+	}
+	connectOptions = append(connectOptions, natsOptions...)
+	nc, err := nats.Connect(natsConfig.URL, connectOptions...)
+	if err != nil {
+		return nil, nil, fmt.Errorf(
+			"connect nats %s: %w",
+			natsconn.Redacted(natsConfig),
 			err,
 		)
 	}

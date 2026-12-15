@@ -18,6 +18,7 @@ import (
 	"github.com/whoAngeel/worker/internal/availability"
 	"github.com/whoAngeel/worker/internal/executor"
 	"github.com/whoAngeel/worker/internal/grpctls"
+	"github.com/whoAngeel/worker/internal/natsconn"
 )
 
 func runHeatbeat(
@@ -121,6 +122,17 @@ func main() {
 		)
 	}
 
+	natsConfig, err := loadNATSConfig(os.Getenv)
+	if err != nil {
+		log.Fatalf("NATS setup failed: %v", err)
+	}
+	if natsConfig.Insecure {
+		log.Printf(
+			"WARNING: NATS TLS and authentication are disabled; connecting to %s without TLS or credentials (loopback development only)",
+			natsconn.Redacted(natsConfig),
+		)
+	}
+
 	startMode, err := loadStartMode(os.Getenv)
 	if err != nil {
 		log.Fatalf("availability setup failed: %v", err)
@@ -171,7 +183,7 @@ func main() {
 		log.Fatalf("worker identity check failed: %v", err)
 	}
 
-	if err := runWorker(ctx, client, req, router, ctrl); err != nil {
+	if err := runWorker(ctx, client, req, router, ctrl, natsConfig); err != nil {
 		if ctx.Err() == nil {
 			log.Printf("Worker terminated: %v", err)
 		}

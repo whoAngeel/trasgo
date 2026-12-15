@@ -24,6 +24,7 @@ import (
 	"github.com/whoAngeel/worker/internal/grpctls"
 	"github.com/whoAngeel/worker/internal/httpapi"
 	"github.com/whoAngeel/worker/internal/messaging"
+	"github.com/whoAngeel/worker/internal/natsconn"
 	"github.com/whoAngeel/worker/internal/outbox"
 	"github.com/whoAngeel/worker/internal/storage/sqlite"
 	"github.com/whoAngeel/worker/internal/worker"
@@ -244,6 +245,16 @@ func run() error {
 			grpcSettings.Addr,
 		)
 	}
+	natsConfig, err := natsconn.Load(os.Getenv, "COORDINATOR")
+	if err != nil {
+		return err
+	}
+	if natsConfig.Insecure {
+		log.Printf(
+			"WARNING: NATS TLS and authentication are disabled; connecting to %s without TLS or credentials (loopback development only)",
+			natsconn.Redacted(natsConfig),
+		)
+	}
 
 	server, err := newGRPCServer(grpcSettings)
 	if err != nil {
@@ -292,13 +303,22 @@ func run() error {
 	outboxRepository := sqlite.NewOutboxStore(db)
 	registry := worker.NewRegistry()
 
-	nc, err := nats.Connect(
-		nats.DefaultURL,
-		nats.Name("coordinator"),
-		nats.Timeout(3*time.Second),
+	natsOptions, err := natsconn.Options(
+		natsConfig,
+		"coordinator",
+		natsconn.CoordinatorInboxPrefix,
 	)
 	if err != nil {
-		return fmt.Errorf("connect nats: %w", err)
+		return fmt.Errorf("configure nats %s: %w", natsconn.Redacted(natsConfig), err)
+	}
+	connectOptions := []nats.Option{
+		nats.Name("coordinator"),
+		nats.Timeout(3 * time.Second),
+	}
+	connectOptions = append(connectOptions, natsOptions...)
+	nc, err := nats.Connect(natsConfig.URL, connectOptions...)
+	if err != nil {
+		return fmt.Errorf("connect nats %s: %w", natsconn.Redacted(natsConfig), err)
 	}
 	// Cerrar NATS antes que la base de datos: los defer se ejecutan en orden
 	// inverso al de registro.
