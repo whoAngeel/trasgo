@@ -3,6 +3,7 @@
 #
 # Commands:
 #   setup        build binaries, create the test PKI, secrets and NATS config
+#   document     (re)generate the synthetic document of the current run
 #   start NAME   start nats | coordinator | worker
 #   stop NAME    stop nats | coordinator | worker (SIGTERM; nats: container)
 #   scenarios    run scenarios 1-11 once and write the evidence
@@ -164,10 +165,7 @@ EOF
 }
 
 gen_document() {
-	local python
-	python=$(load_env_value WORKER_OCR_PYTHON)
-	[[ -n "$python" ]] || python=python3
-	"$python" -I "$IT_DIR/gen_document.py" \
+	python3 -I "$IT_DIR/gen_document.py" \
 		"$RUN/trasgo-it-$(cat "$RUN/run-id").png" "$(cat "$RUN/run-id")"
 }
 
@@ -707,10 +705,11 @@ report() {
 
 case "${1:-}" in
 setup) setup ;;
+document) gen_document ;;
 start) start "${2:?component}" ;;
 stop) stop "${2:?component}" ;;
 scenarios) scenarios ;;
 report) report ;;
 teardown) teardown ;;
-*) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//' && exit 2 ;;
+*) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//' && exit 2 ;;
 esac
