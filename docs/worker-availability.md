@@ -31,9 +31,11 @@ El worker aplica el modo deseado recibido en los `HeartbeatAck` del stream
   reintente. Después de la sincronización inicial, un ack que no confirma el
   modo deseado (`UNAVAILABLE`, `UNSPECIFIED` o una revisión inconsistente)
   retiene al worker: pausa controlada sin nuevas adquisiciones, sin cambiar el
-  modo ni la revisión aplicados, hasta que un ack posterior lo confirme.
-  `NOT_SET` solo aplica `WORKER_START_PAUSED` si el worker nunca aplicó una
-  revisión persistida. Ver `docs/worker-control.md`.
+  modo ni la revisión aplicados, hasta que un ack posterior lo confirme con
+  una revisión mayor válida o la misma revisión con el mismo modo. Una
+  revisión menor no libera la retención. `NOT_SET` solo aplica
+  `WORKER_START_PAUSED` (y libera) si el worker nunca aplicó una revisión
+  persistida; si ya aplicó una, no modifica la intención ni libera. Ver `docs/worker-control.md`.
 - **Orden de arranque**: tras abrir el stream, el worker envía un único
   heartbeat inmediato y espera el primer `HeartbeatAck`. La sincronización
   inicial se ejecuta antes de arrancar el envío periódico de heartbeats y antes

@@ -135,9 +135,10 @@ func TestOperationalAckFailuresStopAcquisitions(t *testing.T) {
 
 // TestAckLoopHoldsOnUnspecifiedAndKeepsIntentOnNotSet covers the statuses a
 // real coordinator does not produce mid-stream: UNSPECIFIED (an old
-// coordinator) holds the worker, and NOT_SET after a persisted revision
-// keeps that revision's mode instead of WORKER_START_PAUSED.
-func TestAckLoopHoldsOnUnspecifiedAndKeepsIntentOnNotSet(t *testing.T) {
+// coordinator) holds the worker; NOT_SET after a persisted revision and a
+// lower revision keep the hold and the known intent; only a confirmation
+// releases it.
+func TestAckLoopHoldReleasedOnlyByConfirmation(t *testing.T) {
 	ctrl := availability.New(availability.Enabled)
 	sync := availability.NewSync(ctrl)
 	if _, err := sync.Apply(availability.Paused, 3); err != nil {
@@ -170,14 +171,39 @@ func TestAckLoopHoldsOnUnspecifiedAndKeepsIntentOnNotSet(t *testing.T) {
 	acks <- &pb.HeartbeatResponse{
 		DesiredStatus: pb.DesiredStatus_DESIRED_STATUS_NOT_SET,
 	}
-	if sync.Held() {
-		t.Fatal("Held() = true after NOT_SET, want released")
+	if !sync.Held() {
+		t.Fatal("Held() = false after NOT_SET, want held")
 	}
 	if mode, revision := sync.Applied(); mode != availability.Paused ||
 		revision != 3 {
 		t.Fatalf("Applied() after NOT_SET = %s/%d, want paused/3", mode, revision)
 	}
+
+	// A lower revision is ignored and keeps the hold.
+	lower := &pb.HeartbeatResponse{
+		DesiredStatus:   pb.DesiredStatus_DESIRED_STATUS_SET,
+		DesiredMode:     pb.DesiredMode_DESIRED_MODE_ENABLED,
+		DesiredRevision: 2,
+	}
+	acks <- lower
+	acks <- lower
+	if !sync.Held() || ctrl.Mode() != availability.Paused {
+		t.Fatalf("after lower revision Held() = %v, mode = %s, want held and paused",
+			sync.Held(), ctrl.Mode())
+	}
+
+	// The applied revision with the same mode releases the hold.
+	confirm := &pb.HeartbeatResponse{
+		DesiredStatus:   pb.DesiredStatus_DESIRED_STATUS_SET,
+		DesiredMode:     pb.DesiredMode_DESIRED_MODE_PAUSED,
+		DesiredRevision: 3,
+	}
+	acks <- confirm
+	acks <- confirm
+	if sync.Held() {
+		t.Fatal("Held() = true after confirmation, want released")
+	}
 	if got := ctrl.Mode(); got != availability.Paused {
-		t.Fatalf("controller mode after NOT_SET = %s, want paused", got)
+		t.Fatalf("controller mode after confirmation = %s, want paused", got)
 	}
 }

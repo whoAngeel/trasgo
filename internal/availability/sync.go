@@ -43,15 +43,15 @@ func NewSync(ctrl *Controller) *Sync {
 // updates the controller and records the new revision. changed reports
 // whether the applied mode or revision changed.
 //
-// A successful outcome (including an ignored lower revision) releases a
-// hold. ErrInconsistentRevision holds the sync: the controller is paused and
-// the applied mode and revision are kept.
+// Only a confirmation releases a hold: a higher revision or the applied
+// revision with the same mode. An ignored lower revision keeps the hold.
+// ErrInconsistentRevision holds the sync: the controller is paused and the
+// applied mode and revision are kept.
 func (s *Sync) Apply(mode Mode, revision uint64) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if revision < s.appliedRevision {
-		s.releaseLocked()
 		return false, nil
 	}
 	if revision == s.appliedRevision {
@@ -72,15 +72,17 @@ func (s *Sync) Apply(mode Mode, revision uint64) (bool, error) {
 
 // ApplyStartMode handles a coordinator report that no desired mode is
 // persisted. Only a worker that never applied a persisted revision adopts
-// mode (WORKER_START_PAUSED); once a revision was applied, its mode is kept,
-// so a missing row never enables the worker by accident. It releases a hold.
+// mode (WORKER_START_PAUSED) and releases a hold. Once a revision was
+// applied, NOT_SET contradicts the known intent: the applied mode and any
+// hold are kept, so a missing row never enables the worker by accident.
 func (s *Sync) ApplyStartMode(mode Mode) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.appliedRevision == 0 {
-		s.appliedMode = mode
+	if s.appliedRevision != 0 {
+		return
 	}
+	s.appliedMode = mode
 	s.releaseLocked()
 }
 

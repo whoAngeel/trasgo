@@ -135,8 +135,12 @@ retenido:
 - el stream sigue abierto; el heartbeat informa `state` `PAUSED` (o `BUSY`
   mientras termina el job) junto con el modo aplicado sin cambios.
 
-El siguiente ack que confirma el estado (`SET` válido, incluida una revisión
-menor ignorada, o `NOT_SET`) libera la retención y restaura el modo aplicado.
+Solo una confirmación libera la retención y restaura el modo aplicado: un
+`SET` con una revisión mayor válida, o con la misma revisión aplicada y el
+mismo modo. Una revisión menor se ignora y mantiene la retención. `NOT_SET`
+libera la retención solo si el worker nunca aplicó una revisión persistida;
+si ya aplicó una, `NOT_SET` contradice la intención conocida: no la modifica
+ni libera la retención.
 El log registra la retención y la liberación una vez por transición.
 
 La sincronización inicial ocurre antes de iniciar el consumo: el worker envía
