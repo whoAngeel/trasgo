@@ -59,6 +59,16 @@ func (c *Consumer) handleDelivery(
 		delivered,
 	)
 
+	// This check is the linearization point for Pause: once it passes, the
+	// acquisition and its execution may complete even if Pause arrives while
+	// AcquireJob or execution is in flight. A paused worker returns the
+	// delivery immediately with a plain NAK so it stays available to other
+	// workers without consuming an attempt.
+	if c.paused() {
+		log.Printf("consumer: paused before acquisition; delivery returned")
+		return msg.Nak()
+	}
+
 	// Un RequestID por entrega. Los reintentos del mismo AcquireJob lo
 	// reutilizan; una nueva entrega o un nuevo intento de ejecución no.
 	requestID := uuid.NewString()

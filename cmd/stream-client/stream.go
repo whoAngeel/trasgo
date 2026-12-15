@@ -11,6 +11,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	pb "github.com/whoAngeel/worker/gen/worker/v1"
+	"github.com/whoAngeel/worker/internal/availability"
 	"github.com/whoAngeel/worker/internal/consumer"
 )
 
@@ -20,6 +21,7 @@ func heartbeatLoop(
 	interval time.Duration,
 	outbound chan *pb.WorkerMessage,
 	busy func() bool,
+	controllers ...*availability.Controller,
 ) error {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -30,10 +32,11 @@ func heartbeatLoop(
 			return ctx.Err()
 
 		case <-ticker.C:
-			state := pb.WorkerState_WORKER_STATE_IDLE
-			if busy() {
-				state = pb.WorkerState_WORKER_STATE_BUSY
+			mode := availability.Enabled
+			if len(controllers) > 0 && controllers[0] != nil {
+				mode = controllers[0].Mode()
 			}
+			state := availability.Effective(mode, busy())
 
 			msg := &pb.WorkerMessage{
 				WorkerId: req.GetWorkerId(),
@@ -113,6 +116,7 @@ func runStream(
 	req *pb.RegisterWorkerRequest,
 	interval time.Duration,
 	jobConsumer *consumer.Consumer,
+	ctrl *availability.Controller,
 ) error {
 	if interval <= 0 {
 		return errors.New("invalid heartbeat interval")
@@ -133,7 +137,7 @@ func runStream(
 
 	g.Go(func() error {
 		return heartbeatLoop(
-			streamCtx, req, interval, outbound, jobConsumer.Busy,
+			streamCtx, req, interval, outbound, jobConsumer.Busy, ctrl,
 		)
 	})
 

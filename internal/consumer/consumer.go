@@ -14,6 +14,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	pb "github.com/whoAngeel/worker/gen/worker/v1"
+	"github.com/whoAngeel/worker/internal/availability"
 	"github.com/whoAngeel/worker/internal/executor"
 	"github.com/whoAngeel/worker/internal/messaging"
 )
@@ -60,6 +61,10 @@ type Config struct {
 	// usan executor.New(), que solo ejecuta simulation. Debe ser un valor
 	// no nil: un puntero nil dentro de la interfaz no se detecta.
 	Executor jobExecutor
+
+	// Availability controls whether the consumer may fetch and acquire new
+	// jobs. A nil controller means the consumer is always enabled.
+	Availability *availability.Controller
 }
 
 // Validate comprueba los campos imprescindibles antes de abrir conexiones.
@@ -137,11 +142,12 @@ type jobExecutor interface {
 // vez y se reutilizan durante toda la vida del proceso. Nunca se abre una
 // conexión por job.
 type Consumer struct {
-	broker      jetstream.Consumer
-	coordinator pb.WorkerServiceClient
-	executor    jobExecutor
-	config      Config
-	busy        *atomic.Bool
+	broker       jetstream.Consumer
+	coordinator  pb.WorkerServiceClient
+	executor     jobExecutor
+	config       Config
+	busy         *atomic.Bool
+	availability *availability.Controller
 
 	// Titularidad de las conexiones para liberarlas en Close.
 	nc   *nats.Conn
@@ -175,17 +181,30 @@ func New(
 	}
 
 	return &Consumer{
-		broker:      broker,
-		coordinator: coordinator,
-		executor:    exec,
-		config:      config,
-		busy:        new(atomic.Bool),
+		broker:       broker,
+		coordinator:  coordinator,
+		executor:     exec,
+		config:       config,
+		busy:         new(atomic.Bool),
+		availability: config.Availability,
 	}, nil
 }
 
 // Busy reports whether a job is currently being executed.
 func (c *Consumer) Busy() bool {
 	return c.busy.Load()
+}
+
+func (c *Consumer) waitEnabled(ctx context.Context) error {
+	if c.availability == nil {
+		return nil
+	}
+	return c.availability.WaitEnabled(ctx)
+}
+
+func (c *Consumer) paused() bool {
+	return c.availability != nil &&
+		c.availability.Mode() == availability.Paused
 }
 
 // Open conecta a NATS, recupera el consumer existente y abre el canal gRPC
@@ -313,6 +332,15 @@ func (c *Consumer) Run(ctx context.Context) error {
 	log.Printf("consumer: started worker=%s", c.config.WorkerID)
 
 	for ctx.Err() == nil {
+		if err := c.waitEnabled(ctx); err != nil {
+			log.Printf(
+				"consumer: stopped worker=%s err=%v",
+				c.config.WorkerID,
+				err,
+			)
+			return err
+		}
+
 		batch, err := c.broker.Fetch(
 			1,
 			jetstream.FetchMaxWait(c.config.FetchWait),

@@ -14,6 +14,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/whoAngeel/worker/gen/worker/v1"
+	"github.com/whoAngeel/worker/internal/availability"
 	"github.com/whoAngeel/worker/internal/executor"
 )
 
@@ -87,18 +88,32 @@ func register(
 
 // registrationRequest construye el registro del worker. Las capacidades
 // anunciadas son exactamente las que el router puede ejecutar.
-func registrationRequest(router *executor.Router) *pb.RegisterWorkerRequest {
+func registrationRequest(
+	router *executor.Router,
+	modes ...availability.Mode,
+) *pb.RegisterWorkerRequest {
+	mode := availability.Enabled
+	if len(modes) > 0 {
+		mode = modes[0]
+	}
+
 	return &pb.RegisterWorkerRequest{
 		WorkerId:     "desktop-01",
 		Hostname:     "desktop",
 		GpuModel:     "RTX 4070",
 		VramBytes:    12 * 1024 * 1024 * 1024, // 12GB
 		Capabilities: router.Capabilities(),
-		State:        pb.WorkerState_WORKER_STATE_IDLE,
+		State:        availability.Effective(mode, false),
 	}
 }
 
 func main() {
+	startMode, err := loadStartMode(os.Getenv)
+	if err != nil {
+		log.Fatalf("availability setup failed: %v", err)
+	}
+	ctrl := availability.New(startMode)
+
 	conn, err := grpc.NewClient(
 		"localhost:50051",
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
@@ -132,9 +147,9 @@ func main() {
 		}
 	}()
 
-	req := registrationRequest(router)
+	req := registrationRequest(router, ctrl.Mode())
 
-	if err := runWorker(ctx, client, req, router); err != nil {
+	if err := runWorker(ctx, client, req, router, ctrl); err != nil {
 		if ctx.Err() == nil {
 			log.Printf("Worker terminated: %v", err)
 		}

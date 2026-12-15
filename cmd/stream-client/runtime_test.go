@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc"
 
 	pb "github.com/whoAngeel/worker/gen/worker/v1"
+	"github.com/whoAngeel/worker/internal/availability"
 )
 
 func env(values map[string]string) func(string) string {
@@ -29,6 +30,66 @@ func (fakeAccessClient) GetDocumentAccess(
 	...grpc.CallOption,
 ) (*pb.GetDocumentAccessResponse, error) {
 	return nil, nil
+}
+
+func TestLoadStartMode(t *testing.T) {
+	tests := []struct {
+		name    string
+		values  map[string]string
+		want    availability.Mode
+		wantErr bool
+	}{
+		{
+			name: "unset",
+			want: availability.Enabled,
+		},
+		{
+			name:   "true",
+			values: map[string]string{envStartPaused: "true"},
+			want:   availability.Paused,
+		},
+		{
+			name:    "invalid",
+			values:  map[string]string{envStartPaused: "yes"},
+			want:    availability.Enabled,
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := loadStartMode(env(tt.values))
+			if tt.wantErr {
+				if err == nil {
+					t.Fatal("loadStartMode() error = nil, want error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("loadStartMode() error = %v", err)
+			}
+			if got != tt.want {
+				t.Fatalf("loadStartMode() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestRegistrationReportsPausedWhenStartingPaused(t *testing.T) {
+	router, ws, err := newRouter(context.Background(), env(nil), nil)
+	if err != nil {
+		t.Fatalf("newRouter() error = %v", err)
+	}
+	if ws != nil {
+		t.Fatalf("newRouter() workspace = %+v, want nil", ws)
+	}
+
+	if got := registrationRequest(router, availability.Paused).GetState(); got != pb.WorkerState_WORKER_STATE_PAUSED {
+		t.Fatalf("State = %v, want PAUSED", got)
+	}
+	if got := registrationRequest(router).GetState(); got != pb.WorkerState_WORKER_STATE_IDLE {
+		t.Fatalf("State = %v, want IDLE", got)
+	}
 }
 
 func TestLoadPythonConfigDisabledWhenUnset(t *testing.T) {

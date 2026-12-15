@@ -7,6 +7,7 @@ import (
 	"time"
 
 	pb "github.com/whoAngeel/worker/gen/worker/v1"
+	"github.com/whoAngeel/worker/internal/availability"
 	"github.com/whoAngeel/worker/internal/consumer"
 	"github.com/whoAngeel/worker/internal/executor"
 	"google.golang.org/grpc/codes"
@@ -33,6 +34,7 @@ func runWorker(
 	client pb.WorkerServiceClient,
 	req *pb.RegisterWorkerRequest,
 	exec *executor.Router,
+	ctrl *availability.Controller,
 ) error {
 	const (
 		initialBackoff = time.Second
@@ -75,8 +77,9 @@ func runWorker(
 				jobConsumer, err = consumer.OpenWithClient(
 					ctx,
 					consumer.Config{
-						WorkerID: req.GetWorkerId(),
-						Executor: exec,
+						WorkerID:     req.GetWorkerId(),
+						Executor:     exec,
+						Availability: ctrl,
 					},
 					client,
 				)
@@ -89,7 +92,7 @@ func runWorker(
 				startedAt := time.Now()
 
 				err = runStream(
-					ctx, client, req, interval, jobConsumer,
+					ctx, client, req, interval, jobConsumer, ctrl,
 				)
 
 				if time.Since(startedAt) >= stableSession {

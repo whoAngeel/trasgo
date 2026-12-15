@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/whoAngeel/worker/internal/availability"
 	"github.com/whoAngeel/worker/internal/executor"
 	"github.com/whoAngeel/worker/internal/executor/documentocr"
 	"github.com/whoAngeel/worker/internal/workspace"
@@ -26,6 +27,9 @@ const (
 	// Dispositivo que usa el runtime (cuda, mps o cpu). Se exige explícito:
 	// "auto" podría ejecutar en CPU sin que nadie lo note.
 	envDevice = "WORKER_DEVICE"
+	// Desired availability at startup: "true" starts paused, "false" or unset
+	// starts enabled.
+	envStartPaused = "WORKER_START_PAUSED"
 
 	probeTimeout = 2 * time.Minute
 	probeInput   = `{"size": 64}`
@@ -117,6 +121,19 @@ func parseBoolEnv(value string) (bool, error) {
 	default:
 		return false, fmt.Errorf("must be true or false, got %q", value)
 	}
+}
+
+// loadStartMode reads WORKER_START_PAUSED. Unset or false starts enabled; true
+// starts paused. Any other value is a startup error.
+func loadStartMode(getenv func(string) string) (availability.Mode, error) {
+	paused, err := parseBoolEnv(getenv(envStartPaused))
+	if err != nil {
+		return availability.Enabled, fmt.Errorf("%s: %w", envStartPaused, err)
+	}
+	if paused {
+		return availability.Paused, nil
+	}
+	return availability.Enabled, nil
 }
 
 // loadPythonConfig lee la configuración del runtime. Devuelve nil si el
