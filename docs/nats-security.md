@@ -62,12 +62,19 @@ Reglas de validación:
 El archivo de referencia es `deploy/nats/nats-server.conf`. Contiene
 marcadores, no secretos reales:
 
-- `$COORDINATOR_NATS_PASSWORD` y `$WORKER_NATS_PASSWORD` se sustituyen desde el
-  entorno del proceso `nats-server` mediante la sustitución de variables de
-  NATS. El servidor debe arrancarse con esas dos variables exportadas. Si no se
-  usa sustitución de entorno, hay que reemplazar cada marcador por `REPLACE_ME`
-  o por la contraseña real/hash bcrypt y proteger el archivo con permisos
-  `0600`.
+- `$COORDINATOR_NATS_PASSWORD` y `$WORKER_NATS_PASSWORD` son variables de
+  configuración definidas en `nats-secrets.conf`, que `nats-server.conf`
+  incluye con `include "nats-secrets.conf"` (ruta relativa al propio archivo).
+  La plantilla es `deploy/nats/nats-secrets.conf.example`: cada contraseña va
+  entre comillas dobles y el archivo tiene permisos `0600`.
+- Las contraseñas no deben pasarse por el entorno del proceso `nats-server`.
+  NATS interpreta el valor de una variable de entorno como un valor de
+  configuración, de modo que una contraseña con forma de número no se lee
+  como cadena: una contraseña solo de dígitos falla en todas las versiones
+  probadas, y una que empieza con dígitos seguidos de `e` y más dígitos (por
+  ejemplo `6143493e84…`) falla en nats-server 2.11. Ambas pueden salir de
+  `openssl rand -hex 32`. Entre comillas, dentro de `nats-secrets.conf`, son
+  siempre cadenas.
 - `/etc/trasgo/nats/server.crt`, `/etc/trasgo/nats/server.key` y
   `/var/lib/nats/jetstream` son rutas de ejemplo; se deben ajustar a la
   instalación real.
@@ -88,8 +95,6 @@ marcadores, no secretos reales:
 Comprobación previa y arranque:
 
 ```bash
-export COORDINATOR_NATS_PASSWORD="$(cat /etc/trasgo/nats/coordinator.pass)"
-export WORKER_NATS_PASSWORD="$(cat /etc/trasgo/nats/worker.pass)"
 nats-server -t -c /etc/trasgo/nats/nats-server.conf
 exec nats-server -c /etc/trasgo/nats/nats-server.conf
 ```
@@ -101,10 +106,20 @@ exec nats-server -c /etc/trasgo/nats/nats-server.conf
 Usar una contraseña distinta y aleatoria por identidad:
 
 ```bash
+umask 077
 openssl rand -hex 32 > /etc/trasgo/nats/coordinator.pass
 openssl rand -hex 32 > /etc/trasgo/nats/worker.pass
-chmod 0600 /etc/trasgo/nats/coordinator.pass /etc/trasgo/nats/worker.pass
+{
+  printf 'COORDINATOR_NATS_PASSWORD: "%s"\n' "$(cat /etc/trasgo/nats/coordinator.pass)"
+  printf 'WORKER_NATS_PASSWORD: "%s"\n' "$(cat /etc/trasgo/nats/worker.pass)"
+} > /etc/trasgo/nats/nats-secrets.conf
+chmod 0600 /etc/trasgo/nats/coordinator.pass /etc/trasgo/nats/worker.pass \
+  /etc/trasgo/nats/nats-secrets.conf
 ```
+
+`nats-secrets.conf` lo lee el broker; cada `.pass` se entrega solo al
+servicio que usa esa identidad (coordinador o worker). Las comillas de
+`nats-secrets.conf` son obligatorias.
 
 `nats-server` registra una advertencia cuando detecta contraseñas en texto
 plano en la configuración. Opcionalmente se puede usar un hash bcrypt generado
@@ -166,7 +181,7 @@ chown root:nats ca.key server.key server.crt ca.crt
 chmod 0600 ca.key server.key
 chmod 0644 ca.crt server.crt
 # Copiar solo ca.crt a los clientes; nunca las claves privadas.
-chmod 0600 /etc/trasgo/nats/nats-server.conf
+chmod 0600 /etc/trasgo/nats/nats-server.conf /etc/trasgo/nats/nats-secrets.conf
 # El store_dir de JetStream debe pertenecer al usuario que ejecuta nats-server.
 ```
 
@@ -264,12 +279,12 @@ configuración segura sin perder la topología existente:
    consumer `GPU_WORKER`.
 3. Detener el `nats-server` actual.
 4. Generar contraseñas y certificados según las secciones anteriores. Colocar
-   `server.crt`, `server.key` y el `nats-server.conf` con las rutas y el
-   `store_dir` reales. Dejar `ca.crt` accesible a coordinador y workers.
-5. Arrancar el broker con `COORDINATOR_NATS_PASSWORD` y
-   `WORKER_NATS_PASSWORD` en su entorno (necesarias para la sustitución del
-   archivo de configuración). Verificar con `nats-server -t` antes de
-   arrancarlo y comprobar el endpoint de monitorización en loopback.
+   `server.crt`, `server.key`, `nats-secrets.conf` y el `nats-server.conf`
+   con las rutas y el `store_dir` reales. Dejar `ca.crt` accesible a
+   coordinador y workers.
+5. Verificar con `nats-server -t`, arrancar el broker y comprobar el endpoint
+   de monitorización en loopback. El broker no necesita contraseñas en su
+   entorno.
 6. Configurar el entorno del coordinador:
    `COORDINATOR_NATS_URL` apuntando al host/URL cuyo nombre o IP esté en el
    SAN del certificado del servidor (o `tls://127.0.0.1:4222` para loopback),
@@ -294,7 +309,9 @@ usarse fuera de desarrollo local.
 
 Las pruebas unitarias de validación viven en `internal/natsconn/config_test.go`.
 La prueba de integración aislada usa el servidor NATS real, TLS y el archivo
-`deploy/nats/nats-server.conf` renderizado con certificados temporales; está
+`deploy/nats/nats-server.conf` renderizado con certificados temporales y un
+`nats-secrets.conf` con contraseñas con forma de número (regresión
+`TestReferenceConfigAcceptsNumberLikePasswords`); está
 detrás de la etiqueta `nats_server` y requiere la ruta del binario:
 
 ```bash

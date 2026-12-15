@@ -114,8 +114,6 @@ URLs prefirmadas ni la object key más allá de su forma
 - **Objetos en RustFS:** los objetos subidos quedan en
   `documents/<id>/original` con los identificadores registrados en la
   evidencia; el harness no los borra.
-- **Contraseñas de NATS:** `nats-server` interpreta como valor de
-  configuración el contenido de una variable sustituida (`$VAR`). Una
-  contraseña hexadecimal sin comillas que empieza por un dígito produce un
-  error de parseo al arrancar. Por eso el harness entrega las contraseñas
-  entre comillas en el archivo de entorno del contenedor.
+- **Contraseñas de NATS:** igual que en el despliegue, el broker lee las
+  contraseñas de `nats-secrets.conf` como cadenas entre comillas (ver
+  `docs/nats-security.md`).

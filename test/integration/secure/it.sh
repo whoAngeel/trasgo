@@ -86,13 +86,11 @@ setup() {
 			>"$RUN/secrets/auth.header"
 		openssl rand -hex 32 >"$RUN/secrets/coordinator.nats.pass"
 		openssl rand -hex 32 >"$RUN/secrets/worker.nats.pass"
-		# nats-server parses a substituted variable as a config value: an
-		# unquoted hex password starting with a digit is a parse error, so
-		# the value carries its own quotes (docker --env-file keeps them).
+		# Passwords as quoted strings, as in deploy/nats/nats-secrets.conf.example.
 		{
-			printf 'COORDINATOR_NATS_PASSWORD="%s"\n' "$(cat "$RUN/secrets/coordinator.nats.pass")"
-			printf 'WORKER_NATS_PASSWORD="%s"\n' "$(cat "$RUN/secrets/worker.nats.pass")"
-		} >"$RUN/secrets/nats.env"
+			printf 'COORDINATOR_NATS_PASSWORD: "%s"\n' "$(cat "$RUN/secrets/coordinator.nats.pass")"
+			printf 'WORKER_NATS_PASSWORD: "%s"\n' "$(cat "$RUN/secrets/worker.nats.pass")"
+		} >"$RUN/nats/nats-secrets.conf"
 	)
 
 	echo "writing NATS config from deploy/nats/nats-server.conf"
@@ -249,7 +247,6 @@ start() {
 		port_free "$NATS_PORT" && port_free "$NATS_MON_PORT" ||
 			die "ports $NATS_PORT/$NATS_MON_PORT are in use"
 		docker run -d --name "$NATS_CONTAINER" --user "$(id -u):$(id -g)" \
-			--env-file "$RUN/secrets/nats.env" \
 			-p "127.0.0.1:$NATS_PORT:4222" -p "127.0.0.1:$NATS_MON_PORT:8222" \
 			-v "$RUN/nats:/etc/trasgo-it:ro" -v "$RUN/nats/js:/data" \
 			"$NATS_IMAGE" -c /etc/trasgo-it/nats-server.conf >/dev/null

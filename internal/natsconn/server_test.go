@@ -185,6 +185,33 @@ func freeLoopbackPort(t *testing.T) int {
 	return port
 }
 
+// renderServerSecrets renders nats-secrets.conf in the format of
+// deploy/nats/nats-secrets.conf.example.
+func renderServerSecrets(coordPass, workerPass string) string {
+	return fmt.Sprintf(
+		"COORDINATOR_NATS_PASSWORD: %q\nWORKER_NATS_PASSWORD: %q\n",
+		coordPass,
+		workerPass,
+	)
+}
+
+// numberLikePasswords returns passwords that nats-server would parse as
+// numbers if they reached it unquoted (through environment substitution):
+// digits followed by e and digits (a float in nats-server 2.11) and only
+// digits (an integer). Both are possible outputs of openssl rand -hex.
+func numberLikePasswords(t *testing.T) (coordPass, workerPass string) {
+	t.Helper()
+	coordPass = "6143493e84" + randomHex(t, 27)
+	b := make([]byte, 64)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatalf("rand.Read() error = %v", err)
+	}
+	for i := range b {
+		b[i] = '0' + b[i]%10
+	}
+	return coordPass, string(b)
+}
+
 func renderServerConfig(
 	t *testing.T,
 	certFile, keyFile, storeDir string,
@@ -207,8 +234,6 @@ func renderServerConfig(
 		{`cert_file: "/etc/trasgo/nats/server.crt"`, fmt.Sprintf("cert_file: %q", certFile)},
 		{`key_file: "/etc/trasgo/nats/server.key"`, fmt.Sprintf("key_file: %q", keyFile)},
 		{`store_dir: "/var/lib/nats/jetstream"`, fmt.Sprintf("store_dir: %q", storeDir)},
-		{"password: $COORDINATOR_NATS_PASSWORD", "password: " + coordPass},
-		{"password: $WORKER_NATS_PASSWORD", "password: " + workerPass},
 	}
 	for _, replacement := range replacements {
 		if !strings.Contains(rendered, replacement.oldValue) {
@@ -250,8 +275,7 @@ func startTestServer(t *testing.T) *testServer {
 	storeDir := filepath.Join(dir, "jetstream")
 	clientPort := freeLoopbackPort(t)
 	monitorPort := freeLoopbackPort(t)
-	coordPass := randomHex(t, 32)
-	workerPass := randomHex(t, 32)
+	coordPass, workerPass := numberLikePasswords(t)
 
 	confText := renderServerConfig(
 		t, certFile, keyFile, storeDir,
@@ -260,6 +284,11 @@ func startTestServer(t *testing.T) *testServer {
 	)
 	cfgPath := filepath.Join(dir, "nats-server.conf")
 	if err := os.WriteFile(cfgPath, []byte(confText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secretsPath := filepath.Join(dir, "nats-secrets.conf")
+	secrets := renderServerSecrets(coordPass, workerPass)
+	if err := os.WriteFile(secretsPath, []byte(secrets), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -773,4 +802,27 @@ func TestNATSTLSAuthorization(t *testing.T) {
 			t.Fatalf("monitoring GET status = %d, want 200", resp.StatusCode)
 		}
 	})
+}
+
+// TestReferenceConfigAcceptsNumberLikePasswords is the regression test for
+// passwords that start with digits: the reference configuration reads them
+// from nats-secrets.conf as quoted strings, so both identities authenticate.
+func TestReferenceConfigAcceptsNumberLikePasswords(t *testing.T) {
+	s := startTestServer(t)
+	if s.coordPass[0] < '0' || s.coordPass[0] > '9' ||
+		s.workerPass[0] < '0' || s.workerPass[0] > '9' {
+		t.Fatalf("test passwords must start with a digit")
+	}
+
+	coordinator := mustConnectCoordinator(t, s)
+	worker := mustConnectWorker(t, s)
+	if !coordinator.IsConnected() || !worker.IsConnected() {
+		t.Fatal("coordinator and worker must be connected")
+	}
+
+	wrong := s.workerConfig(s.caFile)
+	wrong.Password = s.coordPass
+	if _, err := connectWithConfig(wrong, "worker-01", natsconn.WorkerInboxPrefix); err == nil {
+		t.Fatal("worker connected with the coordinator password")
+	}
 }
