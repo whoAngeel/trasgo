@@ -307,12 +307,16 @@ teardown() {
 wait_until() {
 	local timeout=$1 what=$2
 	shift 2
-	local deadline=$((SECONDS + timeout))
+	local start=$SECONDS deadline=$((SECONDS + timeout)) next=$((SECONDS + 30))
 	until "$@"; do
 		((SECONDS < deadline)) || {
 			echo "timeout after ${timeout}s waiting for $what" >&2
 			return 1
 		}
+		if ((SECONDS >= next)); then
+			echo "$(now) waiting for $what ($((SECONDS - start))s)" >&2
+			next=$((SECONDS + 30))
+		fi
 		sleep 1
 	done
 }
