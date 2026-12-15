@@ -74,3 +74,6 @@ runtime/paddleocr/.venv/
 *.key
 *.crt
 certs/
+
+# Release builds (deploy/build.sh)
+/dist/
