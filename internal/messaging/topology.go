@@ -41,11 +41,21 @@ func EnsureTopology(
 	ctx context.Context,
 	js jetstream.JetStream,
 ) error {
+	return ensureTopology(ctx, js, StreamName, Subject, ConsumerName)
+}
+
+func ensureTopology(
+	ctx context.Context,
+	js jetstream.JetStream,
+	streamName string,
+	subject string,
+	consumerName string,
+) error {
 	stream, err := js.CreateOrUpdateStream(
 		ctx,
 		jetstream.StreamConfig{
-			Name:      StreamName,
-			Subjects:  []string{Subject},
+			Name:      streamName,
+			Subjects:  []string{subject},
 			Retention: jetstream.WorkQueuePolicy,
 			Storage:   jetstream.FileStorage,
 			MaxBytes:  streamMaxBytes,
@@ -56,7 +66,7 @@ func EnsureTopology(
 	if err != nil {
 		return fmt.Errorf(
 			"create or update stream %q: %w",
-			StreamName,
+			streamName,
 			err,
 		)
 	}
@@ -64,8 +74,8 @@ func EnsureTopology(
 	_, err = stream.CreateOrUpdateConsumer(
 		ctx,
 		jetstream.ConsumerConfig{
-			Durable:       ConsumerName,
-			FilterSubject: Subject,
+			Durable:       consumerName,
+			FilterSubject: subject,
 			AckPolicy:     jetstream.AckExplicitPolicy,
 			AckWait:       consumerAckWait,
 			MaxAckPending: consumerMaxAckPending,
@@ -75,7 +85,7 @@ func EnsureTopology(
 	if err != nil {
 		return fmt.Errorf(
 			"create or update consumer %q: %w",
-			ConsumerName,
+			consumerName,
 			err,
 		)
 	}
