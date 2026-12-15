@@ -20,6 +20,10 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 IT_DIR="$ROOT/test/integration/secure"
 BASE=${TRASGO_IT_BASE:-$HOME/.cache/trasgo-it}
 RUN=${TRASGO_IT_RUN:-$BASE/current}
+# Use the real run directory: the OCR workspace rejects paths with symlinks.
+if [[ -e "$RUN" ]]; then
+	RUN=$(readlink -f "$RUN")
+fi
 ENV_FILE=${TRASGO_IT_ENV:-$ROOT/.env}
 JOB_TIMEOUT=${TRASGO_IT_JOB_TIMEOUT:-900}
 
@@ -64,7 +68,7 @@ setup() {
 	mkdir -m 700 "$dir"/{pki,secrets,bin,logs,pids,nats,nats/js,ocr-work,coordinator}
 	echo "$run_id" >"$dir/run-id"
 	ln -sfn "$dir" "$BASE/current"
-	RUN="$BASE/current"
+	RUN="$dir"
 
 	echo "building binaries"
 	(cd "$ROOT" && make proto >/dev/null &&
@@ -488,6 +492,8 @@ s1_start() {
 	start worker
 	wait_until 300 "worker idle over mTLS" worker_is idle ||
 		{ REASON="worker did not register"; return 1; }
+	[[ "$(worker_json | jf capabilities)" == *'"ocr"'* ]] ||
+		{ REASON="worker does not advertise the ocr capability"; return 1; }
 	local code
 	code=$(curl -s -o /dev/null -w '%{http_code}' "$API/jobs")
 	ev "REST without token -> HTTP $code"
