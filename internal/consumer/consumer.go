@@ -11,7 +11,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/credentials"
 
 	pb "github.com/whoAngeel/worker/gen/worker/v1"
 	"github.com/whoAngeel/worker/internal/availability"
@@ -45,6 +45,13 @@ type Config struct {
 	// vacíos se usan nats.DefaultURL y localhost:50051.
 	NATSURL         string
 	CoordinatorAddr string
+
+	// TransportCredentials autentica la conexión con el coordinador. Open lo
+	// exige: el llamador construye credenciales TLS con
+	// grpctls.ClientConfig.ClientCredentials() o, para desarrollo en loopback,
+	// pasa insecure.NewCredentials() de forma explícita. Nunca se cae a
+	// insecure automáticamente.
+	TransportCredentials credentials.TransportCredentials
 
 	FetchWait  time.Duration
 	RPCTimeout time.Duration
@@ -218,10 +225,13 @@ func Open(ctx context.Context, config Config) (*Consumer, error) {
 	if err := config.Validate(); err != nil {
 		return nil, err
 	}
+	if config.TransportCredentials == nil {
+		return nil, errors.New("coordinator transport credentials are required")
+	}
 
 	conn, err := grpc.NewClient(
 		config.CoordinatorAddr,
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithTransportCredentials(config.TransportCredentials),
 	)
 	if err != nil {
 		return nil, fmt.Errorf(

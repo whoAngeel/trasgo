@@ -10,12 +10,14 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
 	pb "github.com/whoAngeel/worker/gen/worker/v1"
 	"github.com/whoAngeel/worker/internal/availability"
 	"github.com/whoAngeel/worker/internal/executor"
+	"github.com/whoAngeel/worker/internal/grpctls"
 )
 
 func runHeatbeat(
@@ -108,15 +110,31 @@ func registrationRequest(
 }
 
 func main() {
+	settings, err := grpctls.LoadClientSettings(os.Getenv)
+	if err != nil {
+		log.Fatalf("gRPC setup failed: %v", err)
+	}
+	if settings.Insecure {
+		log.Printf(
+			"WARNING: gRPC mutual TLS is disabled; connecting to %s without authentication (loopback development only)",
+			settings.Addr,
+		)
+	}
+
 	startMode, err := loadStartMode(os.Getenv)
 	if err != nil {
 		log.Fatalf("availability setup failed: %v", err)
 	}
 	ctrl := availability.New(startMode)
 
+	creds, err := clientCredentials(settings)
+	if err != nil {
+		log.Fatalf("gRPC credentials failed: %v", err)
+	}
+
 	conn, err := grpc.NewClient(
-		"localhost:50051",
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		settings.Addr,
+		grpc.WithTransportCredentials(creds),
 	)
 	if err != nil {
 		log.Fatal(err)
@@ -149,9 +167,25 @@ func main() {
 
 	req := registrationRequest(router, ctrl.Mode())
 
+	if err := validateWorkerIdentity(settings, req.GetWorkerId()); err != nil {
+		log.Fatalf("worker identity check failed: %v", err)
+	}
+
 	if err := runWorker(ctx, client, req, router, ctrl); err != nil {
 		if ctx.Err() == nil {
 			log.Printf("Worker terminated: %v", err)
 		}
 	}
+}
+
+// clientCredentials selects the transport credentials from the validated
+// settings. Insecure credentials are only used when the operator explicitly
+// requested loopback development mode.
+func clientCredentials(
+	settings grpctls.ClientSettings,
+) (credentials.TransportCredentials, error) {
+	if settings.Insecure {
+		return insecure.NewCredentials(), nil
+	}
+	return settings.TLS.ClientCredentials()
 }

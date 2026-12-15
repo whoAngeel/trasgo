@@ -14,6 +14,8 @@ import (
 
 	pb "github.com/whoAngeel/worker/gen/worker/v1"
 	"github.com/whoAngeel/worker/internal/availability"
+	"github.com/whoAngeel/worker/internal/grpctls"
+	"github.com/whoAngeel/worker/internal/grpctls/grpctlstest"
 )
 
 func env(values map[string]string) func(string) string {
@@ -422,5 +424,43 @@ func TestNewRouterFailsWhenOCRFailsEvenIfMatmulIsReady(t *testing.T) {
 	}), nil)
 	if err == nil || !strings.Contains(err.Error(), "ocr runtime unavailable") {
 		t.Fatalf("newRouter() error = %v, want OCR probe failure", err)
+	}
+}
+
+func TestValidateWorkerIdentity(t *testing.T) {
+	ca, err := grpctlstest.NewAuthority()
+	if err != nil {
+		t.Fatalf("NewAuthority() error = %v", err)
+	}
+	material, err := ca.IssueWorker("desktop-01")
+	if err != nil {
+		t.Fatalf("IssueWorker() error = %v", err)
+	}
+	certFile, keyFile, err := material.WriteFiles(t.TempDir(), "worker")
+	if err != nil {
+		t.Fatalf("WriteFiles() error = %v", err)
+	}
+
+	settings := grpctls.ClientSettings{
+		TLS: grpctls.ClientConfig{CertFile: certFile, KeyFile: keyFile},
+	}
+
+	if err := validateWorkerIdentity(settings, "desktop-01"); err != nil {
+		t.Fatalf("validateWorkerIdentity() error = %v", err)
+	}
+	if err := validateWorkerIdentity(settings, "desktop-02"); err == nil {
+		t.Fatal("validateWorkerIdentity(mismatch) error = nil, want error")
+	}
+	if err := validateWorkerIdentity(
+		grpctls.ClientSettings{Insecure: true},
+		"anything",
+	); err != nil {
+		t.Fatalf("validateWorkerIdentity(insecure) error = %v", err)
+	}
+	if err := validateWorkerIdentity(
+		grpctls.ClientSettings{TLS: grpctls.ClientConfig{CertFile: "/missing.crt"}},
+		"desktop-01",
+	); err == nil {
+		t.Fatal("validateWorkerIdentity(missing certificate) error = nil, want error")
 	}
 }

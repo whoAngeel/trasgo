@@ -68,3 +68,9 @@ runtime/paddleocr/.venv/
 # Local environment files (credentials) never go to git
 .env
 .env.*
+
+# TLS key material never goes to git (tests generate throwaway certs at runtime)
+*.pem
+*.key
+*.crt
+certs/

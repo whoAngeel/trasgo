@@ -12,7 +12,6 @@ import (
 	"syscall"
 	"time"
 
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -22,6 +21,7 @@ import (
 	pb "github.com/whoAngeel/worker/gen/worker/v1"
 	"github.com/whoAngeel/worker/internal/document"
 	"github.com/whoAngeel/worker/internal/grpcapi"
+	"github.com/whoAngeel/worker/internal/grpctls"
 	"github.com/whoAngeel/worker/internal/httpapi"
 	"github.com/whoAngeel/worker/internal/messaging"
 	"github.com/whoAngeel/worker/internal/outbox"
@@ -220,6 +220,25 @@ func run() error {
 	)
 	defer stop()
 
+	// The gRPC configuration is validated before opening any resource or
+	// listener. TLS is mandatory unless insecure loopback development mode is
+	// requested explicitly.
+	grpcSettings, err := grpctls.LoadServerSettings(os.Getenv)
+	if err != nil {
+		return err
+	}
+	if grpcSettings.Insecure {
+		log.Printf(
+			"WARNING: gRPC mutual TLS is disabled; serving without client authentication on %s (loopback development only)",
+			grpcSettings.Addr,
+		)
+	}
+
+	server, err := newGRPCServer(grpcSettings)
+	if err != nil {
+		return err
+	}
+
 	// La configuración de tipos habilitados se valida antes de abrir
 	// recursos: un valor inválido impide arrancar el coordinador.
 	enabledTypes, err := loadEnabledJobTypes(os.LookupEnv)
@@ -292,13 +311,11 @@ func run() error {
 	// Abrir el listener después de validar la topología: si NATS falla, no
 	// retenemos el puerto. El defer cubre los errores posteriores a la
 	// apertura y el cierre idempotente tras serve().
-	listener, err := net.Listen("tcp", "127.0.0.1:50051")
+	listener, err := net.Listen("tcp", grpcSettings.Addr)
 	if err != nil {
 		return fmt.Errorf("listen gRPC: %w", err)
 	}
 	defer func() { _ = listener.Close() }()
-
-	server := grpc.NewServer()
 
 	publisher := messaging.NewPublisher(js)
 
@@ -356,7 +373,7 @@ func run() error {
 		registry: registry,
 	})
 
-	log.Println("Worker server is running on 127.0.0.1:50051")
+	log.Printf("Worker server is running on %s", grpcSettings.Addr)
 
 	return serve(
 		ctx, server, listener, httpServer, repository, relay,

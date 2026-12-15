@@ -13,6 +13,7 @@ import (
 	"github.com/whoAngeel/worker/internal/availability"
 	"github.com/whoAngeel/worker/internal/executor"
 	"github.com/whoAngeel/worker/internal/executor/documentocr"
+	"github.com/whoAngeel/worker/internal/grpctls"
 	"github.com/whoAngeel/worker/internal/workspace"
 )
 
@@ -110,6 +111,31 @@ func loadOCRConfig(getenv func(string) string) (*ocrConfig, error) {
 		WorkDir:           ws.Dir(),
 		Workspace:         ws,
 	}, nil
+}
+
+// validateWorkerIdentity fails fast at startup when TLS is enabled and the
+// configured worker_id does not match the identity in the client certificate.
+func validateWorkerIdentity(
+	settings grpctls.ClientSettings,
+	workerID string,
+) error {
+	if settings.Insecure {
+		return nil
+	}
+
+	identity, err := grpctls.LocalWorkerID(settings.TLS.CertFile)
+	if err != nil {
+		return fmt.Errorf("read certificate identity: %w", err)
+	}
+	if identity != workerID {
+		return fmt.Errorf(
+			"configured worker_id %q does not match certificate identity %q",
+			workerID,
+			identity,
+		)
+	}
+
+	return nil
 }
 
 func parseBoolEnv(value string) (bool, error) {
