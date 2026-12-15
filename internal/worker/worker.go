@@ -21,6 +21,13 @@ type Worker struct {
 	State        State
 	RegisteredAt time.Time
 	LastSeen     time.Time
+
+	// AppliedMode, AppliedRevision and AppliedReportedAt hold the availability
+	// reported by the worker in its heartbeats. AppliedMode is empty when the
+	// worker never reported availability.
+	AppliedMode       string
+	AppliedRevision   uint64
+	AppliedReportedAt time.Time
 }
 
 func (w Worker) EffectiveState(

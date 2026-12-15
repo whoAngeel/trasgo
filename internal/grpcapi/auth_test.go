@@ -286,6 +286,21 @@ func TestStreamAuthInterceptorChecksWorkerMessageIdentity(t *testing.T) {
 			},
 			wantCode: codes.PermissionDenied,
 		},
+		{
+			name: "nested heartbeat mismatch with applied availability",
+			message: &pb.WorkerMessage{
+				WorkerId: "w1",
+				Payload: &pb.WorkerMessage_Heartbeat{
+					Heartbeat: &pb.HeartbeatRequest{
+						WorkerId:        "w2",
+						State:           pb.WorkerState_WORKER_STATE_PAUSED,
+						AppliedMode:     pb.DesiredMode_DESIRED_MODE_PAUSED,
+						AppliedRevision: 4,
+					},
+				},
+			},
+			wantCode: codes.PermissionDenied,
+		},
 	}
 
 	for _, tt := range tests {

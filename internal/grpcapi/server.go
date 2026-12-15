@@ -6,6 +6,7 @@ import (
 
 	"github.com/whoAngeel/worker/internal/job"
 	"github.com/whoAngeel/worker/internal/worker"
+	"github.com/whoAngeel/worker/internal/workercontrol"
 
 	pb "github.com/whoAngeel/worker/gen/worker/v1"
 )
@@ -13,6 +14,11 @@ import (
 type Config struct {
 	WorkerTTL time.Duration
 	LeaseTTL  time.Duration
+
+	// WorkerControl provides the persisted desired availability delivered to
+	// workers through heartbeat acknowledgements. A nil repository makes every
+	// acknowledgement report DESIRED_STATUS_UNAVAILABLE.
+	WorkerControl workercontrol.Repository
 }
 
 // Validate comprueba la configuración del coordinador antes de que

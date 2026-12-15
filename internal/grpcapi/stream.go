@@ -105,23 +105,14 @@ func (s *Server) handleStreamHeartbeat(
 		)
 	}
 
-	state, err := parseWorkerState(heartbeat.GetState())
+	ack, err := s.HandleHeartbeat(stream.Context(), workerID, heartbeat)
 	if err != nil {
 		return err
 	}
 
-	if !s.workers.Heartbeat(workerID, state) {
-		return status.Error(
-			codes.NotFound,
-			"worker not registered",
-		)
-	}
-
 	return stream.Send(&pb.CoordinatorMessage{
 		Payload: &pb.CoordinatorMessage_HeartbeatAck{
-			HeartbeatAck: &pb.HeartbeatResponse{
-				ServerTime: time.Now().Unix(),
-			},
+			HeartbeatAck: ack,
 		},
 	})
 }

@@ -62,18 +62,41 @@ func toJobResponse(j job.Job) JobResponse {
 	return response
 }
 
+type WorkerAppliedAvailability struct {
+	AppliedMode     *string    `json:"applied_mode"`
+	AppliedRevision uint64     `json:"applied_revision"`
+	ReportedAt      *time.Time `json:"reported_at"`
+	Current         bool       `json:"current"`
+}
+
 type WorkerResponse struct {
-	ID           string    `json:"id"`
-	Hostname     string    `json:"hostname"`
-	GPUModel     string    `json:"gpu_model"`
-	VRAMBytes    uint64    `json:"vram_bytes"`
-	Capabilities []string  `json:"capabilities"`
-	State        string    `json:"state"`
-	RegisteredAt time.Time `json:"registered_at"`
-	LastSeen     time.Time `json:"last_seen"`
+	ID           string                    `json:"id"`
+	Hostname     string                    `json:"hostname"`
+	GPUModel     string                    `json:"gpu_model"`
+	VRAMBytes    uint64                    `json:"vram_bytes"`
+	Capabilities []string                  `json:"capabilities"`
+	State        string                    `json:"state"`
+	RegisteredAt time.Time                 `json:"registered_at"`
+	LastSeen     time.Time                 `json:"last_seen"`
+	Availability WorkerAppliedAvailability `json:"availability"`
 }
 
 func toWorkerResponse(w worker.Worker, state worker.State) WorkerResponse {
+	availability := WorkerAppliedAvailability{
+		AppliedRevision: w.AppliedRevision,
+	}
+	if w.AppliedMode != "" {
+		mode := w.AppliedMode
+		availability.AppliedMode = &mode
+	}
+	if !w.AppliedReportedAt.IsZero() {
+		reportedAt := w.AppliedReportedAt.UTC()
+		availability.ReportedAt = &reportedAt
+	}
+	availability.Current = availability.AppliedMode != nil &&
+		availability.ReportedAt != nil &&
+		state != worker.StateOffline
+
 	return WorkerResponse{
 		ID:           w.ID,
 		Hostname:     w.Hostname,
@@ -83,5 +106,6 @@ func toWorkerResponse(w worker.Worker, state worker.State) WorkerResponse {
 		State:        string(state),
 		RegisteredAt: w.RegisteredAt,
 		LastSeen:     w.LastSeen,
+		Availability: availability,
 	}
 }

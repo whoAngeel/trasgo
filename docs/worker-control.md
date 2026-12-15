@@ -1,9 +1,9 @@
 # Control de disponibilidad deseada del worker
 
 El modo deseado de cada worker (`enabled` o `paused`) se persiste por worker en
-SQLite y se expone mediante la API REST protegida. Esta etapa solo guarda la
-preferencia del operador: no envía nada al worker ni modifica su estado
-efectivo.
+SQLite y se expone mediante la API REST protegida. El coordinador entrega ese
+modo al worker en las respuestas de heartbeat del stream Connect existente y el
+worker lo aplica con su controlador de disponibilidad local.
 
 ## Modo deseado y estado efectivo
 
@@ -14,6 +14,9 @@ efectivo.
   en cada heartbeat (`IDLE`, `BUSY`, `PAUSED`). No se persiste en esta tabla.
   Un worker pausado sigue conectado, mantiene sus heartbeats y termina los jobs
   que ya estaban en ejecución.
+- **Disponibilidad aplicada**: el modo y la revisión que el worker confirma en
+  sus heartbeats (`applied_mode`, `applied_revision`). El coordinador la guarda
+  en memoria y la muestra en la API REST.
 
 ## Endpoints
 
@@ -75,7 +78,61 @@ campos desconocidos y con un tamaño máximo de 1 KiB.
   workers.
 
 La respuesta confirma únicamente que el modo quedó persistido en el
-coordinador; no confirma que el worker lo esté aplicando.
+coordinador; no confirma que el worker lo esté aplicando. La entrega ocurre en
+el siguiente heartbeat y puede tardar hasta un intervalo de heartbeat.
+
+## Entrega por heartbeat
+
+En cada `HeartbeatResponse` del stream `Connect` el coordinador incluye:
+
+- `desired_status`:
+  - `DESIRED_STATUS_SET`: existe una fila en `worker_control`; `desired_mode` y
+    `desired_revision` llevan el modo y la revisión persistidos.
+  - `DESIRED_STATUS_NOT_SET`: no existe fila para el worker. El worker aplica
+    `WORKER_START_PAUSED` al sincronizar el inicio de la sesión.
+  - `DESIRED_STATUS_UNAVAILABLE`: la consulta falló (por ejemplo, un error de
+    SQLite) o el coordinador no tiene repositorio configurado. Nunca se trata
+    como `NOT_SET`.
+  - `DESIRED_STATUS_UNSPECIFIED`: coordinador antiguo que no informa el modo
+    deseado.
+- `desired_mode`: `DESIRED_MODE_ENABLED` o `DESIRED_MODE_PAUSED` cuando el
+  estado es `SET`.
+- `desired_revision`: revisión persistida cuando el estado es `SET`.
+
+El worker informa en `HeartbeatRequest` su `applied_mode` y
+`applied_revision`. El coordinador registra esos valores en memoria junto con
+la hora del reporte y registra en el log cada cambio de disponibilidad aplicada
+(`worker availability applied worker=... mode=... revision=...`). El lookup usa
+la identidad del certificado mTLS cuando existe; en modo de desarrollo sin TLS
+usa el `worker_id` del stream. La consulta tiene un timeout corto y nunca crea
+filas.
+
+## Precedencia y estado al arranque
+
+1. Si el coordinador informa `SET`, el worker aplica el modo persistido, aunque
+   sea distinto de `WORKER_START_PAUSED`.
+2. Si informa `NOT_SET`, el worker aplica el modo indicado por
+   `WORKER_START_PAUSED` (`true` equivale a `paused`, ausente o `false` a
+   `enabled`).
+3. Si informa `UNAVAILABLE` o `UNSPECIFIED`, el worker no inicia el consumo y
+   la sesión termina con error; el bucle de reconexión reintenta y repite la
+   sincronización. Una vez completada la sincronización inicial, un
+   `UNAVAILABLE` o `NOT_SET` posterior conserva el modo actual y solo registra
+   la transición en el log.
+
+La sincronización inicial ocurre antes de iniciar el consumo: el worker envía
+un heartbeat inmediatamente, espera el primer `HeartbeatAck` y aplica el modo
+antes de iniciar el bucle periódico de heartbeats y el consumer. Si la consulta
+del coordinador falla o el worker no conoce el estado deseado, no se hace
+`Fetch` ni `AcquireJob`.
+
+## Latencia
+
+El modo deseado se entrega solo en las respuestas de heartbeat; no existe push
+ni sondeo adicional. Un cambio hecho con `PUT` puede tardar hasta un intervalo
+de heartbeat en aplicarse en el worker (incluido el tiempo necesario para que
+el worker emita el siguiente heartbeat). La pausa es gradual: un job en curso
+termina normalmente antes de que el worker deje de adquirir nuevos jobs.
 
 ## Semántica de revisión
 
@@ -85,6 +142,49 @@ coordinador; no confirma que el worker lo esté aplicando.
   modo no cambian, y `changed` es `false`.
 - Cada cambio real de modo incrementa `revision` en 1, de forma monotónica y
   sin incrementos perdidos aunque haya escrituras concurrentes.
+- En el worker, una revisión menor que la ya aplicada se ignora sin error; la
+  misma revisión con el mismo modo es idempotente; la misma revisión con un
+  modo distinto es un error (`ErrInconsistentRevision`) y conserva el modo
+  aplicado; una revisión mayor actualiza el modo y la revisión aplicada.
+
+## Desconexión y reconexión
+
+Si se pierde el stream, el worker conserva en memoria el último modo aplicado.
+El consumo se detiene de todos modos porque la cancelación del stream cancela
+el contexto del consumer, incluidas las renovaciones y la ejecución en curso.
+Al reconectar se repite la sincronización inicial antes de volver a consumir,
+con el mismo estado de revisión aplicada: un cambio hecho en el repositorio
+mientras el worker estaba desconectado se aplica antes del primer `Fetch`.
+
+## Observabilidad en la API REST
+
+`GET /api/v1/workers/:id` y `GET /api/v1/workers` conservan el campo `state`
+con el estado efectivo e incluyen un objeto `availability`:
+
+```json
+{
+  "state": "busy",
+  "availability": {
+    "applied_mode": "paused",
+    "applied_revision": 2,
+    "reported_at": "2026-12-14T10:00:00Z",
+    "current": true
+  }
+}
+```
+
+- `applied_mode`: `"enabled"`, `"paused"` o `null` si el worker nunca informó
+  disponibilidad.
+- `applied_revision`: última revisión aplicada informada por el worker (`0` si
+  nunca se informó una revisión).
+- `reported_at`: instante del último reporte en formato RFC3339, o `null`.
+- `current`: `true` cuando hay un reporte y el estado efectivo no es
+  `offline`; `false` si el worker está `offline` o no hay reporte. Un worker
+  `offline` conserva los campos aplicados como datos obsoletos pero
+  explícitamente no vigentes.
+
+Mientras un worker pausado termina un job en curso, su estado efectivo es
+`busy` y `availability.applied_mode` es `paused`.
 
 ## Workers desconocidos u offline
 
@@ -92,16 +192,21 @@ Se puede fijar o consultar el modo deseado de cualquier identificador válido,
 aunque el worker no esté registrado o esté offline. La operación no registra al
 worker, no lo autentica y no consulta el registro en memoria. Los
 identificadores válidos cumplen `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` (sin `/`,
-compatibles con la regla de identidad del certificado gRPC).
+compatibles con la regla de identidad del certificado gRPC). El modo queda
+pendiente y se entrega cuando el worker se conecte.
 
 ## Limitaciones
 
-- El worker todavía no lee este modo: un `PUT` solo persiste la preferencia en
-  el coordinador. La entrega al worker queda para una etapa posterior.
-- No se guarda historial de cambios ni se persisten heartbeats o estados
-  efectivos.
-- No se envía nada al worker por gRPC ni por NATS en esta etapa; el modo
-  efectivo que informa el worker no cambia como consecuencia de la API.
+- No hay push inmediato ni canal separado: la entrega depende del siguiente
+  heartbeat, por lo que la latencia está acotada por el intervalo de heartbeat.
+- No se guarda historial de cambios ni se persisten heartbeats, disponibilidad
+  aplicada o estados efectivos; esos datos viven en memoria del coordinador y
+  se pierden al reiniciarlo hasta el siguiente heartbeat.
+- Si se restaura una base SQLite con revisiones menores que las ya aplicadas
+  por un worker, el worker ignorará esas revisiones hasta que el coordinador
+  escriba una revisión mayor. No hay resincronización forzada ni forma de
+  reiniciar la revisión sin cambiar el modo o recrear la fila.
+- No se implementa `ReleaseJob` ni se interrumpe un job en curso al pausar.
 - El modo deseado se guarda por identificador de worker sin comprobar que el
   worker exista en el registro, por lo que pueden quedar filas de workers que
   nunca se conecten.

@@ -59,6 +59,45 @@ func (r *Registry) Heartbeat(id string, state State) bool {
 	return true
 }
 
+// RecordHeartbeat updates the worker state and, when appliedMode is not
+// empty, records the availability reported by the worker. It returns whether
+// the reported applied mode or revision changed, and whether the worker
+// exists. It never creates workers.
+func (r *Registry) RecordHeartbeat(
+	id string,
+	state State,
+	appliedMode string,
+	appliedRevision uint64,
+	reportedAt time.Time,
+) (changed bool, exists bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	w, ok := r.workers[id]
+	if !ok {
+		return false, false
+	}
+
+	if reportedAt.IsZero() {
+		reportedAt = time.Now()
+	}
+
+	w.State = state
+	w.LastSeen = reportedAt
+
+	if appliedMode != "" {
+		changed = w.AppliedMode != appliedMode ||
+			w.AppliedRevision != appliedRevision
+		w.AppliedMode = appliedMode
+		w.AppliedRevision = appliedRevision
+		w.AppliedReportedAt = reportedAt
+	}
+
+	r.workers[id] = w
+
+	return changed, true
+}
+
 func (r *Registry) Get(id string) (Worker, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

@@ -152,8 +152,7 @@ func (s *workerServer) Heartbeat(
 		)
 	}
 
-	state, err := parseWorkerState(req.GetState())
-	if err != nil {
+	if _, err := parseWorkerState(req.GetState()); err != nil {
 		return nil, err
 	}
 
@@ -161,17 +160,14 @@ func (s *workerServer) Heartbeat(
 		return nil, status.FromContextError(err).Err()
 	}
 
-	if !s.registry.Heartbeat(id, state) {
-		return nil, status.Error(
-			codes.NotFound, "worker not registered",
-		)
+	resp, err := s.Server.HandleHeartbeat(ctx, id, req)
+	if err != nil {
+		return nil, err
 	}
 
-	log.Printf("Heartbeat: id=%s state=%s", id, state)
+	log.Printf("Heartbeat: id=%s state=%s", id, req.GetState())
 
-	return &pb.HeartbeatResponse{
-		ServerTime: time.Now().Unix(),
-	}, nil
+	return resp, nil
 }
 
 func (s *workerServer) GetWorker(
@@ -393,8 +389,9 @@ func run() error {
 	}
 
 	api := grpcapi.New(repository, registry, grpcapi.Config{
-		WorkerTTL: workerTTL,
-		LeaseTTL:  jobLeaseTTL,
+		WorkerTTL:     workerTTL,
+		LeaseTTL:      jobLeaseTTL,
+		WorkerControl: sqlite.NewWorkerControlStore(db),
 	})
 
 	// Sin almacenamiento de objetos el RPC de acceso a documentos responde

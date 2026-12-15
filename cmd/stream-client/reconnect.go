@@ -45,6 +45,12 @@ func runWorker(
 	)
 	backoff := initialBackoff
 
+	// El sync conserva la revisión aplicada entre reconexiones: un modo
+	// aplicado antes de una desconexión no se pierde y las revisiones
+	// obsoletas siguen ignorándose al reconectar.
+	sync := availability.NewSync(ctrl)
+	startMode := ctrl.Mode()
+
 	// El consumer se abre una sola vez y se reutiliza entre reconexiones.
 	var jobConsumer *consumer.Consumer
 	defer func() {
@@ -96,6 +102,7 @@ func runWorker(
 
 				err = runStream(
 					ctx, client, req, interval, jobConsumer, ctrl,
+					sync, startMode,
 				)
 
 				if time.Since(startedAt) >= stableSession {

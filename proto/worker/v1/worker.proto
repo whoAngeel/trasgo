@@ -62,13 +62,31 @@ enum WorkerState {
     WORKER_STATE_PAUSED = 4;
 }
 
+enum DesiredMode {
+  DESIRED_MODE_UNSPECIFIED = 0;
+  DESIRED_MODE_ENABLED = 1;
+  DESIRED_MODE_PAUSED = 2;
+}
+
+enum DesiredStatus {
+  DESIRED_STATUS_UNSPECIFIED = 0; // old coordinator: no information
+  DESIRED_STATUS_SET = 1; // desired carries mode + revision
+  DESIRED_STATUS_NOT_SET = 2; // no row in worker_control
+  DESIRED_STATUS_UNAVAILABLE = 3; // lookup failed (e.g. SQLite error); never treat as NOT_SET
+}
+
 message HeartbeatRequest {
   string worker_id = 1;
   WorkerState state = 2;
+  DesiredMode applied_mode = 3;
+  uint64 applied_revision = 4;
 }
 
 message HeartbeatResponse {
   int64 server_time = 1;
+  DesiredStatus desired_status = 2;
+  DesiredMode desired_mode = 3;
+  uint64 desired_revision = 4;
 }
 
 message GetWorkerRequest {
