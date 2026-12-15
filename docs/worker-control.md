@@ -116,9 +116,28 @@ filas.
    `enabled`).
 3. Si informa `UNAVAILABLE` o `UNSPECIFIED`, el worker no inicia el consumo y
    la sesión termina con error; el bucle de reconexión reintenta y repite la
-   sincronización. Una vez completada la sincronización inicial, un
-   `UNAVAILABLE` o `NOT_SET` posterior conserva el modo actual y solo registra
-   la transición en el log.
+   sincronización.
+4. Si informa `NOT_SET` cuando el worker ya aplicó una revisión persistida,
+   conserva el modo de esa revisión: `WORKER_START_PAUSED` solo se usa si el
+   worker nunca aplicó una revisión.
+
+## Retención durante la operación
+
+Después de la sincronización inicial, cada `HeartbeatAck` vuelve a evaluarse.
+Si un ack no confirma el modo deseado (`UNAVAILABLE`, `UNSPECIFIED`, un estado
+o modo desconocido, o la misma revisión con otro modo), el worker queda
+retenido:
+
+- el controlador se pausa de forma controlada: no hay nuevos `Fetch` ni
+  `AcquireJob`, y un job en curso termina y confirma normalmente;
+- el modo y la revisión aplicados no cambian, de modo que una sincronización
+  fallida no altera la última revisión aplicada;
+- el stream sigue abierto; el heartbeat informa `state` `PAUSED` (o `BUSY`
+  mientras termina el job) junto con el modo aplicado sin cambios.
+
+El siguiente ack que confirma el estado (`SET` válido, incluida una revisión
+menor ignorada, o `NOT_SET`) libera la retención y restaura el modo aplicado.
+El log registra la retención y la liberación una vez por transición.
 
 La sincronización inicial ocurre antes de iniciar el consumo: el worker envía
 un heartbeat inmediatamente, espera el primer `HeartbeatAck` y aplica el modo
@@ -152,6 +171,12 @@ termina normalmente antes de que el worker deje de adquirir nuevos jobs.
 Si se pierde el stream, el worker conserva en memoria el último modo aplicado.
 El consumo se detiene de todos modos porque la cancelación del stream cancela
 el contexto del consumer, incluidas las renovaciones y la ejecución en curso.
+
+Detener el stream no es una pausa controlada. La pausa (o la retención) deja
+terminar el job en curso, que se completa y confirma. La caída del stream, en
+cambio, cancela el job activo: el proceso de ejecución se interrumpe, no se
+llama a `CompleteJob` ni a `FailJob` y la entrega queda sin confirmar, de modo
+que JetStream la reentrega o el reaper recupera el job al vencer el lease.
 Al reconectar se repite la sincronización inicial antes de volver a consumir,
 con el mismo estado de revisión aplicada: un cambio hecho en el repositorio
 mientras el worker estaba desconectado se aplica antes del primer `Fetch`.
@@ -207,6 +232,9 @@ pendiente y se entrega cuando el worker se conecte.
   escriba una revisión mayor. No hay resincronización forzada ni forma de
   reiniciar la revisión sin cambiar el modo o recrear la fila.
 - No se implementa `ReleaseJob` ni se interrumpe un job en curso al pausar.
+- Una revisión inconsistente o un coordinador que no responde el modo deseado
+  retienen al worker sin límite de tiempo: no consume hasta que un ack confirme
+  el modo (por ejemplo, tras escribir una revisión mayor con `PUT`).
 - El modo deseado se guarda por identificador de worker sin comprobar que el
   worker exista en el registro, por lo que pueden quedar filas de workers que
   nunca se conecten.

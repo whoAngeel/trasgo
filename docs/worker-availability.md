@@ -28,8 +28,12 @@ El worker aplica el modo deseado recibido en los `HeartbeatAck` del stream
   `WORKER_START_PAUSED`. Si la consulta falla (`UNAVAILABLE`) o el coordinador
   es antiguo (`UNSPECIFIED`), no se inicia el consumo en la sincronización
   inicial; el error hace que la sesión se cierre y el bucle de reconexión
-  reintente. Después de la sincronización inicial, `NOT_SET` o `UNAVAILABLE`
-  conservan el modo actual y registran la transición una sola vez.
+  reintente. Después de la sincronización inicial, un ack que no confirma el
+  modo deseado (`UNAVAILABLE`, `UNSPECIFIED` o una revisión inconsistente)
+  retiene al worker: pausa controlada sin nuevas adquisiciones, sin cambiar el
+  modo ni la revisión aplicados, hasta que un ack posterior lo confirme.
+  `NOT_SET` solo aplica `WORKER_START_PAUSED` si el worker nunca aplicó una
+  revisión persistida. Ver `docs/worker-control.md`.
 - **Orden de arranque**: tras abrir el stream, el worker envía un único
   heartbeat inmediato y espera el primer `HeartbeatAck`. La sincronización
   inicial se ejecuta antes de arrancar el envío periódico de heartbeats y antes
@@ -37,13 +41,15 @@ El worker aplica el modo deseado recibido en los `HeartbeatAck` del stream
   modo aplicable.
 - **Revisión**: una revisión menor que la aplicada se ignora sin error; la
   misma revisión con el mismo modo es idempotente; la misma revisión con otro
-  modo produce `ErrInconsistentRevision` y conserva el modo actual; una
+  modo produce `ErrInconsistentRevision`, retiene al worker y conserva el modo y
+  la revisión aplicados; una
   revisión mayor actualiza el modo (`Pause`/`Resume`) y registra la revisión.
 - **Latencia**: no hay push ni sondeo adicional. El modo se entrega y aplica
   como máximo en el siguiente heartbeat, hasta un intervalo de heartbeat.
 - **Desconexión**: mientras el stream está caído el worker conserva su último
   modo aplicado. El consumo se detiene de todos modos porque el contexto del
-  stream cancela el consumer. Al reconectar se repite la sincronización
+  stream cancela el consumer; a diferencia de una pausa, esto cancela el job
+  activo, que queda sin confirmar para su reentrega. Al reconectar se repite la sincronización
   inicial antes de consumir, de modo que un modo cambiado en el repositorio
   durante la desconexión se aplica antes del primer `Fetch`.
 - **Reporte**: cada heartbeat incluye `state` (estado efectivo) y

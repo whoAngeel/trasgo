@@ -157,16 +157,33 @@ func applyInitialSync(
 	sync *availability.Sync,
 	startMode availability.Mode,
 ) error {
-	switch ack.GetDesiredStatus() {
+	if err := applyAck(ack, sync, startMode); err != nil {
+		return fmt.Errorf("initial availability sync: %w", err)
+	}
+	return nil
+}
+
+// applyAck applies the desired availability carried by a heartbeat ack.
+// Any ack that does not confirm the desired mode holds the sync: the
+// controller pauses gracefully (a running job finishes, no new job is
+// acquired) and the applied mode and revision are kept.
+func applyAck(
+	ack *pb.HeartbeatResponse,
+	sync *availability.Sync,
+	startMode availability.Mode,
+) error {
+	switch status := ack.GetDesiredStatus(); status {
 	case pb.DesiredStatus_DESIRED_STATUS_SET:
 		mode, err := modeFromProto(ack.GetDesiredMode())
 		if err != nil {
-			return fmt.Errorf("initial availability sync: %w", err)
+			sync.Hold()
+			return err
 		}
 		if _, err := sync.Apply(mode, ack.GetDesiredRevision()); err != nil {
 			return fmt.Errorf(
-				"initial availability sync revision %d: %w",
+				"revision %d mode %s: %w",
 				ack.GetDesiredRevision(),
+				mode,
 				err,
 			)
 		}
@@ -177,72 +194,54 @@ func applyInitialSync(
 		return nil
 
 	case pb.DesiredStatus_DESIRED_STATUS_UNAVAILABLE:
-		return errors.New("initial availability sync: coordinator desired availability unavailable")
+		sync.Hold()
+		return errors.New("coordinator desired availability unavailable")
 
 	case pb.DesiredStatus_DESIRED_STATUS_UNSPECIFIED:
-		return errors.New("initial availability sync: coordinator does not report desired availability")
+		sync.Hold()
+		return errors.New("coordinator does not report desired availability")
 
 	default:
-		return fmt.Errorf(
-			"initial availability sync: unknown desired status %d",
-			ack.GetDesiredStatus(),
-		)
+		sync.Hold()
+		return fmt.Errorf("unknown desired status %d", status)
 	}
 }
 
+// ackLoop applies every ack received after the initial sync. An ack that
+// does not confirm the desired mode holds the sync until a later ack
+// confirms it; the stream stays open, so a running job is not cancelled.
 func ackLoop(
 	ctx context.Context,
 	acks <-chan *pb.HeartbeatResponse,
 	sync *availability.Sync,
-	initialStatus pb.DesiredStatus,
+	startMode availability.Mode,
 ) error {
-	lastStatus := initialStatus
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 
 		case ack := <-acks:
-			status := ack.GetDesiredStatus()
-			if status != lastStatus {
-				switch status {
-				case pb.DesiredStatus_DESIRED_STATUS_NOT_SET:
-					log.Printf(
-						"worker availability not set; keeping current mode")
-				case pb.DesiredStatus_DESIRED_STATUS_UNAVAILABLE:
-					log.Printf(
-						"worker availability unavailable; keeping current mode")
-				case pb.DesiredStatus_DESIRED_STATUS_UNSPECIFIED:
-					log.Printf(
-						"worker availability unspecified; keeping current mode")
-				}
-				lastStatus = status
-			}
+			wasHeld := sync.Held()
+			_, before := sync.Applied()
+			err := applyAck(ack, sync, startMode)
+			mode, revision := sync.Applied()
 
-			if status != pb.DesiredStatus_DESIRED_STATUS_SET {
-				continue
-			}
-
-			mode, err := modeFromProto(ack.GetDesiredMode())
-			if err != nil {
-				log.Printf("worker availability ack ignored: %v", err)
-				continue
-			}
-			changed, err := sync.Apply(mode, ack.GetDesiredRevision())
-			if err != nil {
+			switch {
+			case err != nil && !wasHeld:
 				log.Printf(
-					"worker availability ack ignored revision=%d mode=%s: %v",
-					ack.GetDesiredRevision(),
-					mode,
-					err,
+					"worker availability held mode=%s revision=%d: %v",
+					mode, revision, err,
 				)
-				continue
-			}
-			if changed {
+			case err == nil && wasHeld:
+				log.Printf(
+					"worker availability released mode=%s revision=%d",
+					mode, revision,
+				)
+			case err == nil && revision != before:
 				log.Printf(
 					"worker availability applied mode=%s revision=%d",
-					mode,
-					ack.GetDesiredRevision(),
+					mode, revision,
 				)
 			}
 		}
@@ -366,7 +365,7 @@ func runStream(
 	)
 
 	g.Go(func() error {
-		return ackLoop(streamCtx, acks, sync, initialAck.GetDesiredStatus())
+		return ackLoop(streamCtx, acks, sync, startMode)
 	})
 
 	g.Go(func() error {

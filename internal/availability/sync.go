@@ -11,11 +11,16 @@ var ErrInconsistentRevision = errors.New("availability: same revision with diffe
 
 // Sync applies the coordinator's desired availability to a Controller while
 // enforcing monotonic revisions.
+//
+// The controller is paused whenever the sync is held, independently of the
+// applied mode: a hold blocks new acquisitions gracefully (a running job
+// finishes) without changing the applied mode or revision.
 type Sync struct {
 	mu              sync.Mutex
 	ctrl            *Controller
 	appliedMode     Mode
 	appliedRevision uint64
+	held            bool
 }
 
 // NewSync wraps ctrl. Until the first apply, Applied reports ctrl's current
@@ -37,36 +42,66 @@ func NewSync(ctrl *Controller) *Sync {
 // ErrInconsistentRevision and leaves the mode unchanged. A higher revision
 // updates the controller and records the new revision. changed reports
 // whether the applied mode or revision changed.
+//
+// A successful outcome (including an ignored lower revision) releases a
+// hold. ErrInconsistentRevision holds the sync: the controller is paused and
+// the applied mode and revision are kept.
 func (s *Sync) Apply(mode Mode, revision uint64) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if revision < s.appliedRevision {
+		s.releaseLocked()
 		return false, nil
 	}
 	if revision == s.appliedRevision {
 		if mode == s.appliedMode {
+			s.releaseLocked()
 			return false, nil
 		}
+		s.holdLocked()
 		return false, ErrInconsistentRevision
 	}
 
-	modeChanged := s.setControllerModeLocked(mode)
-	revisionChanged := revision != s.appliedRevision
 	s.appliedMode = mode
 	s.appliedRevision = revision
+	s.releaseLocked()
 
-	return modeChanged || revisionChanged, nil
+	return true, nil
 }
 
-// ApplyStartMode applies the WORKER_START_PAUSED mode when the coordinator
-// reports that no desired mode is persisted. The applied revision is kept.
+// ApplyStartMode handles a coordinator report that no desired mode is
+// persisted. Only a worker that never applied a persisted revision adopts
+// mode (WORKER_START_PAUSED); once a revision was applied, its mode is kept,
+// so a missing row never enables the worker by accident. It releases a hold.
 func (s *Sync) ApplyStartMode(mode Mode) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.setControllerModeLocked(mode)
-	s.appliedMode = mode
+	if s.appliedRevision == 0 {
+		s.appliedMode = mode
+	}
+	s.releaseLocked()
+}
+
+// Hold pauses the controller because the desired availability could not be
+// confirmed. The applied mode and revision are kept. Hold reports whether
+// the sync was not already held.
+func (s *Sync) Hold() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	wasHeld := s.held
+	s.holdLocked()
+	return !wasHeld
+}
+
+// Held reports whether the sync is held.
+func (s *Sync) Held() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.held
 }
 
 // Applied returns the mode and revision currently applied by the worker.
@@ -77,14 +112,23 @@ func (s *Sync) Applied() (Mode, uint64) {
 	return s.appliedMode, s.appliedRevision
 }
 
-func (s *Sync) setControllerModeLocked(mode Mode) bool {
+func (s *Sync) holdLocked() {
+	s.held = true
+	s.setControllerModeLocked(Paused)
+}
+
+func (s *Sync) releaseLocked() {
+	s.held = false
+	s.setControllerModeLocked(s.appliedMode)
+}
+
+func (s *Sync) setControllerModeLocked(mode Mode) {
 	if s.ctrl.Mode() == mode {
-		return false
+		return
 	}
 	if mode == Paused {
 		s.ctrl.Pause()
 	} else {
 		s.ctrl.Resume()
 	}
-	return true
 }

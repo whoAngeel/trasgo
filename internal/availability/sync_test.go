@@ -54,3 +54,43 @@ func TestSyncApplyRevisionRules(t *testing.T) {
 		t.Fatalf("Applied() = (%s, %d), want (paused, 2)", mode, revision)
 	}
 }
+
+func TestSyncHoldKeepsAppliedRevision(t *testing.T) {
+	ctrl := New(Paused)
+	sync := NewSync(ctrl)
+
+	// Without a persisted revision, NOT_SET adopts WORKER_START_PAUSED.
+	sync.ApplyStartMode(Enabled)
+	if mode, revision := sync.Applied(); mode != Enabled || revision != 0 {
+		t.Fatalf("Applied() = (%s, %d), want (enabled, 0)", mode, revision)
+	}
+
+	if _, err := sync.Apply(Enabled, 4); err != nil {
+		t.Fatalf("Apply(Enabled, 4) error = %v", err)
+	}
+
+	// An inconsistent revision pauses the controller, keeps the applied state.
+	if _, err := sync.Apply(Paused, 4); !errors.Is(err, ErrInconsistentRevision) {
+		t.Fatalf("Apply(Paused, 4) error = %v, want ErrInconsistentRevision", err)
+	}
+	if !sync.Held() || ctrl.Mode() != Paused {
+		t.Fatalf("Held() = %v, Mode() = %s, want held and paused", sync.Held(), ctrl.Mode())
+	}
+	if mode, revision := sync.Applied(); mode != Enabled || revision != 4 {
+		t.Fatalf("Applied() = (%s, %d), want (enabled, 4)", mode, revision)
+	}
+
+	// A failed sync (Hold) leaves the applied revision unchanged.
+	if sync.Hold() {
+		t.Fatal("Hold() on a held sync = true, want false")
+	}
+	if _, revision := sync.Applied(); revision != 4 {
+		t.Fatalf("applied revision after Hold = %d, want 4", revision)
+	}
+
+	// NOT_SET after a persisted revision keeps its mode and releases.
+	sync.ApplyStartMode(Paused)
+	if sync.Held() || ctrl.Mode() != Enabled {
+		t.Fatalf("Held() = %v, Mode() = %s, want released and enabled", sync.Held(), ctrl.Mode())
+	}
+}
