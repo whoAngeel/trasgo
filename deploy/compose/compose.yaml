@@ -53,6 +53,8 @@ services:
       COORDINATOR_NATS_USER: coordinator
       COORDINATOR_NATS_CA: /etc/trasgo/nats/ca.crt
       WORKER_DB_PATH: /data/coordinator.db
+      # Gin release mode: no debug route dump or debug warnings in the logs.
+      GIN_MODE: release
     ports:
       - "${TRASGO_TAILSCALE_IP:?set TRASGO_TAILSCALE_IP in .env}:50051:50051"
     tmpfs: [/tmp]

@@ -315,6 +315,10 @@ smoke() {
 		echo "  insecure mode in use"
 		ok=0
 	}
+	! grep -q 'Running in "debug" mode' "$dir/coordinator.log" || {
+		echo "  Gin in debug mode"
+		ok=0
+	}
 	if ((ok)); then
 		pass "smoke: compose stack (NATS TLS, REST only on the proxy network, only gRPC and NATS published on 127.0.0.2), worker over mTLS (state $state)"
 	else
