@@ -99,14 +99,15 @@ import sys
 
 src, dst = sys.argv[1], sys.argv[2]
 text = open(src).read()
-# Inside the container the broker listens on all interfaces; the host
-# publishes the ports on 127.0.0.1 only. Permissions are kept verbatim.
+# Inside the container the broker listens on all interfaces (as in the
+# reference config); the host publishes the ports on 127.0.0.1 only.
+# Permissions are kept verbatim.
 for old, new in [
-    ("listen: 127.0.0.1:4222", "listen: 0.0.0.0:4222"),
+    ("listen: 0.0.0.0:4222", "listen: 0.0.0.0:4222"),
     ("http: 127.0.0.1:8222", "http: 0.0.0.0:8222"),
     ('"/etc/trasgo/nats/server.crt"', '"/etc/trasgo-it/nats-server.crt"'),
     ('"/etc/trasgo/nats/server.key"', '"/etc/trasgo-it/nats-server.key"'),
-    ('"/var/lib/nats/jetstream"', '"/data"'),
+    ('"/data/jetstream"', '"/data"'),
 ]:
     if text.count(old) != 1:
         sys.exit(f"reference config changed: {old!r} not found exactly once")

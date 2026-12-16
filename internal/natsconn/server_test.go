@@ -229,11 +229,11 @@ func renderServerConfig(
 		oldValue string
 		newValue string
 	}{
-		{"listen: 127.0.0.1:4222", fmt.Sprintf("listen: 127.0.0.1:%d", clientPort)},
+		{"listen: 0.0.0.0:4222", fmt.Sprintf("listen: 127.0.0.1:%d", clientPort)},
 		{"http: 127.0.0.1:8222", fmt.Sprintf("http: 127.0.0.1:%d", monitorPort)},
 		{`cert_file: "/etc/trasgo/nats/server.crt"`, fmt.Sprintf("cert_file: %q", certFile)},
 		{`key_file: "/etc/trasgo/nats/server.key"`, fmt.Sprintf("key_file: %q", keyFile)},
-		{`store_dir: "/var/lib/nats/jetstream"`, fmt.Sprintf("store_dir: %q", storeDir)},
+		{`store_dir: "/data/jetstream"`, fmt.Sprintf("store_dir: %q", storeDir)},
 	}
 	for _, replacement := range replacements {
 		if !strings.Contains(rendered, replacement.oldValue) {
