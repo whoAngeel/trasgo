@@ -224,15 +224,20 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	// The REST authentication is validated before any resource as well.
-	apiAuth, err := loadAPIAuth(os.Getenv, httpAddr)
+	// The REST listener and its authentication are validated before any
+	// resource as well.
+	restAddr, err := loadHTTPAddr(os.Getenv)
+	if err != nil {
+		return err
+	}
+	apiAuth, err := loadAPIAuth(os.Getenv, restAddr)
 	if err != nil {
 		return err
 	}
 	if apiAuth.Insecure {
 		log.Printf(
 			"WARNING: REST API authentication is disabled on %s (loopback development only)",
-			httpAddr,
+			restAddr,
 		)
 	}
 	if grpcSettings.Insecure {
@@ -379,7 +384,7 @@ func run() error {
 	}
 	defer stopReconciler()
 	httpServer := &http.Server{
-		Addr:              httpAddr,
+		Addr:              restAddr,
 		Handler:           router,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,

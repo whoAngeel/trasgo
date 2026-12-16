@@ -1,6 +1,6 @@
 # Autenticación de la API REST
 
-La API REST del coordinador (`127.0.0.1:3051`) protege todo el grupo
+La API REST del coordinador (por defecto `127.0.0.1:3051`) protege todo el grupo
 `/api/v1` con un token estático enviado como `Authorization: Bearer <token>`.
 No hay usuarios, roles, JWT ni OAuth2: quien tiene el token tiene acceso
 completo a la API.
@@ -11,6 +11,7 @@ completo a la API.
 | --- | --- |
 | `COORDINATOR_API_TOKEN` | Token de acceso. Obligatorio por defecto. Mínimo 64 caracteres, sin espacios ni caracteres de control. |
 | `COORDINATOR_API_INSECURE` | `true` desactiva la autenticación, solo para desarrollo. Valor por defecto `false`. |
+| `COORDINATOR_HTTP_ADDR` | Dirección `host:puerto` del listener REST. Valor por defecto `127.0.0.1:3051`. Un valor inválido hace fallar el arranque. |
 
 El coordinador valida la configuración antes de abrir cualquier recurso:
 
@@ -19,7 +20,7 @@ El coordinador valida la configuración antes de abrir cualquier recurso:
 - Token y `COORDINATOR_API_INSECURE=true` a la vez: configuración
   contradictoria, el arranque falla.
 - `COORDINATOR_API_INSECURE=true` solo se acepta si el listener HTTP está en
-  loopback (hoy siempre `127.0.0.1:3051`) y deja un aviso en el log.
+  loopback (`COORDINATOR_HTTP_ADDR` sin definir o con un host de loopback) y deja un aviso en el log.
 
 ## Generación del token
 
@@ -79,11 +80,15 @@ COORDINATOR_API_INSECURE=true go run ./cmd/server
 
 ## Acceso remoto
 
-El listener HTTP sigue en loopback. El token viaja en texto claro dentro de
-cada solicitud, así que cualquier acceso desde otra máquina debe hacerse por
-HTTPS (por ejemplo, un reverse proxy con TLS delante del coordinador, aún no
-configurado) o por un túnel cifrado (SSH). Nunca exponer `:3051` en la red
+Por defecto el listener HTTP está en loopback. El token viaja en texto claro
+dentro de cada solicitud, así que cualquier acceso desde otra máquina debe
+hacerse por HTTPS o por un túnel cifrado (SSH). Nunca exponer `:3051` en la red
 sin TLS.
+
+En el despliegue con Docker Compose (ver `docs/deployment.md`) el coordinador
+escucha en `0.0.0.0:3051` dentro de su contenedor, sin publicar el puerto en el
+host. Solo el reverse proxy con TLS, conectado a la misma red Docker, llega a
+ese puerto.
 
 ## Limitaciones
 

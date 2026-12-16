@@ -54,3 +54,51 @@ func TestLoadAPIAuth(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadHTTPAddr(t *testing.T) {
+	tests := []struct {
+		name     string
+		value    string
+		want     string
+		errMatch string
+	}{
+		{name: "unset keeps loopback default", value: "", want: "127.0.0.1:3051"},
+		{name: "all interfaces", value: "0.0.0.0:3051", want: "0.0.0.0:3051"},
+		{name: "ipv6 loopback", value: "[::1]:8080", want: "[::1]:8080"},
+		{name: "hostname", value: "coordinator:3051", want: "coordinator:3051"},
+		{name: "missing port", value: "0.0.0.0", errMatch: envHTTPAddr},
+		{name: "empty port", value: "0.0.0.0:", errMatch: "port"},
+		{name: "non numeric port", value: "0.0.0.0:http", errMatch: "port"},
+		{name: "port zero", value: "0.0.0.0:0", errMatch: "port"},
+		{name: "port out of range", value: "0.0.0.0:70000", errMatch: "port"},
+		{name: "surrounding space", value: " 0.0.0.0:3051", errMatch: envHTTPAddr},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := loadHTTPAddr(envOf(map[string]string{envHTTPAddr: tt.value}))
+			if tt.errMatch != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.errMatch) {
+					t.Fatalf("loadHTTPAddr(%q) error = %v, want containing %q", tt.value, err, tt.errMatch)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("loadHTTPAddr(%q) error = %v", tt.value, err)
+			}
+			if got != tt.want {
+				t.Fatalf("loadHTTPAddr(%q) = %q, want %q", tt.value, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestInsecureRejectedOnConfiguredNonLoopbackAddr(t *testing.T) {
+	getenv := envOf(map[string]string{envHTTPAddr: "0.0.0.0:3051", envAPIInsecure: "true"})
+	addr, err := loadHTTPAddr(getenv)
+	if err != nil {
+		t.Fatalf("loadHTTPAddr() error = %v", err)
+	}
+	if _, err := loadAPIAuth(getenv, addr); err == nil || !strings.Contains(err.Error(), "loopback") {
+		t.Fatalf("loadAPIAuth() error = %v, want loopback rejection", err)
+	}
+}

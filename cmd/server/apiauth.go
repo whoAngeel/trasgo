@@ -4,14 +4,18 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 )
 
 const (
 	envAPIToken    = "COORDINATOR_API_TOKEN"
 	envAPIInsecure = "COORDINATOR_API_INSECURE"
+	envHTTPAddr    = "COORDINATOR_HTTP_ADDR"
 
-	// httpAddr is the REST listener. It stays on loopback.
+	// httpAddr is the default REST listener. It stays on loopback unless
+	// COORDINATOR_HTTP_ADDR says otherwise (for example inside a container
+	// that a reverse proxy reaches over a private network).
 	httpAddr = "127.0.0.1:3051"
 
 	// minAPITokenLength matches `openssl rand -hex 32` (64 hex characters).
@@ -64,6 +68,25 @@ func loadAPIAuth(getenv func(string) string, listenAddr string) (apiAuthSettings
 		return apiAuthSettings{}, errors.New(envAPIToken + " must not contain whitespace or control characters")
 	}
 	return apiAuthSettings{Token: token}, nil
+}
+
+// loadHTTPAddr returns the REST listen address: COORDINATOR_HTTP_ADDR when set,
+// otherwise the loopback default. The value must be host:port with a numeric
+// port in 1-65535; the host may be empty, an IP or a name.
+func loadHTTPAddr(getenv func(string) string) (string, error) {
+	value := getenv(envHTTPAddr)
+	if value == "" {
+		return httpAddr, nil
+	}
+	_, port, err := net.SplitHostPort(value)
+	if err != nil || strings.TrimSpace(value) != value {
+		return "", fmt.Errorf("%s must be host:port, got %q", envHTTPAddr, value)
+	}
+	number, err := strconv.Atoi(port)
+	if err != nil || number < 1 || number > 65535 {
+		return "", fmt.Errorf("%s port must be a number in 1-65535, got %q", envHTTPAddr, port)
+	}
+	return value, nil
 }
 
 func parseInsecureFlag(value string) (bool, error) {
