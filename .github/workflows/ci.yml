@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  # Every branch: changes reach main by fast-forward, without pull requests.
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+  # The release workflow runs the same checks before publishing.
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  go:
+    name: Go (vet, race tests, NATS tests)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-build
+      - uses: ./.github/actions/nats-server
+      - run: make proto
+      - name: gofmt
+        run: |
+          unformatted=$(git ls-files -z '*.go' | xargs -0 gofmt -l)
+          if [[ -n "$unformatted" ]]; then
+            echo "::error::not gofmt-formatted: $unformatted"
+            exit 1
+          fi
+      - name: go vet (all build tags)
+        run: |
+          go vet ./...
+          go vet -tags 'nats_server integration nats_live objectstore_live' ./...
+      - name: go test -race
+        run: go test -race -count=1 ./...
+      - name: NATS server tests
+        run: go test -race -count=1 -tags nats_server ./internal/natsconn
+
+  python:
+    name: Python runtimes (unit tests)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      # The heavy dependencies (Paddle, Torch) are imported lazily and the
+      # hardware tests are excluded, so the tests run without them.
+      - name: runtime/paddleocr
+        working-directory: runtime/paddleocr
+        run: uv run --isolated --no-project --python 3.12 --with 'pytest>=9.2.0' --with pillow pytest -m 'not hardware'
+      - name: runtime/python
+        working-directory: runtime/python
+        run: uv run --isolated --no-project --python 3.12 --with 'pytest>=9.2.0' --with numpy pytest -m 'not hardware'
+
+  deploy:
+    name: Deployment artifacts (validate, smoke, reproducibility)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-build
+      - uses: ./.github/actions/nats-server
+      - run: make proto
+      - name: Pull the pinned images
+        run: |
+          docker pull -q "$(sed -nE 's/^ +image: (nats:[^ ]+)$/\1/p' deploy/compose/compose.yaml)"
+          docker pull -q "$(sed -nE 's/^FROM ([^ ]+)$/\1/p' deploy/docker/coordinator.Dockerfile)"
+      - name: deploy/validate.sh --smoke
+        run: |
+          deploy/validate.sh --smoke | tee "$RUNNER_TEMP/validate.log"
+          if grep -q '^SKIP' "$RUNNER_TEMP/validate.log"; then
+            echo "::error::validate.sh skipped checks"
+            exit 1
+          fi
+      - name: Reproducible build
+        run: |
+          deploy/build.sh "$RUNNER_TEMP/build1"
+          go clean -cache
+          deploy/build.sh "$RUNNER_TEMP/build2"
+          cmp "$RUNNER_TEMP/build1/SHA256SUMS" "$RUNNER_TEMP/build2/SHA256SUMS"

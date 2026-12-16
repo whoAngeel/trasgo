@@ -1,0 +1,27 @@
+name: Install nats-server
+description: >
+  Download the pinned nats-server release, verify its checksum and export
+  NATS_SERVER_BIN for the nats_server tests and deploy/validate.sh.
+inputs:
+  version:
+    description: nats-server release tag.
+    default: v2.15.3
+  sha256:
+    description: SHA-256 of nats-server-<version>-linux-amd64.tar.gz (from the release SHA256SUMS).
+    default: 32e18c1e78d7ef4f86e483070eef3abb2647c3d4d67e29668077c7ad81da0797
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        SHA256: ${{ inputs.sha256 }}
+      run: |
+        name="nats-server-$VERSION-linux-amd64"
+        dir="$RUNNER_TEMP/nats"
+        mkdir -p "$dir"
+        curl -fsSL -o "$dir/$name.tar.gz" \
+          "https://github.com/nats-io/nats-server/releases/download/$VERSION/$name.tar.gz"
+        echo "$SHA256  $dir/$name.tar.gz" | sha256sum -c -
+        tar -xzf "$dir/$name.tar.gz" -C "$dir"
+        echo "NATS_SERVER_BIN=$dir/$name/nats-server" >>"$GITHUB_ENV"

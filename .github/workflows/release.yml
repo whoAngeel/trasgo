@@ -1,0 +1,77 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    name: Build and publish
+    needs: ci
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write # GitHub release
+      packages: write # GHCR image
+    env:
+      TAG: ${{ github.ref_name }}
+      IMAGE: ghcr.io/whoangeel/trasgo-coordinator
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Check the tag
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::$TAG is not vMAJOR.MINOR.PATCH"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$TAG does not point to a commit on main"
+            exit 1
+          fi
+      - uses: ./.github/actions/setup-build
+      - name: Build
+        run: |
+          deploy/build.sh dist
+          version=$(sed -nE 's/^version=//p' dist/BUILDINFO)
+          if [[ "$version" != "$TAG" ]]; then
+            echo "::error::binaries report version '$version', expected '$TAG'"
+            exit 1
+          fi
+      - name: Pull the image base
+        run: docker pull -q "$(sed -nE 's/^FROM ([^ ]+)$/\1/p' deploy/docker/coordinator.Dockerfile)"
+      - name: Build the image
+        run: deploy/docker/build-image.sh dist
+      - name: Push the image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push -q "$IMAGE:$TAG"
+          docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$TAG" >"$RUNNER_TEMP/digest"
+          docker logout ghcr.io
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "Image: \`$(cat "$RUNNER_TEMP/digest")\`"
+            echo
+            echo '```'
+            cat dist/BUILDINFO
+            echo
+            cat dist/SHA256SUMS
+            echo '```'
+            echo
+            echo "Install and update: docs/releases.md"
+          } >"$RUNNER_TEMP/notes.md"
+          gh release create "$TAG" --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" \
+            dist/trasgo-coordinator dist/trasgo-worker dist/BUILDINFO dist/SHA256SUMS \
+            dist/trasgo-coordinator-image.tar.gz
