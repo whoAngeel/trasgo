@@ -11,7 +11,8 @@
 #                                             trasgo://worker/desktop-01
 #   nats/ca.crt, nats/ca.key                  NATS CA (ca.key stays offline)
 #   nats/server.crt, .key                     server cert, SAN = DNS/IP given
-#                                             plus localhost and 127.0.0.1
+#                                             plus nats (compose service name),
+#                                             localhost and 127.0.0.1
 #
 # The script refuses an existing OUT_DIR, so it never overwrites keys. See
 # docs/deployment.md for the distribution of each file.
@@ -84,7 +85,7 @@ new_ca "$out/nats" "trasgo-nats-ca"
 leaf "$out/nats" server "$dns" "basicConstraints=critical,CA:false
 keyUsage=critical,digitalSignature
 extendedKeyUsage=serverAuth
-subjectAltName=$(san_list "DNS:localhost,IP:127.0.0.1")"
+subjectAltName=$(san_list "DNS:nats,DNS:localhost,IP:127.0.0.1")"
 
 rm -f "$out"/*/ca.srl
 chmod 0644 "$out"/*/*.crt

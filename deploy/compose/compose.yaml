@@ -1,0 +1,75 @@
+# Trasgo on apps01: NATS (JetStream) and the coordinator.
+#
+# Stack directory: ~/stacks/trasgo (see docs/deployment.md for the layout).
+# Variables come from .env next to this file (template: compose.env.example).
+#
+# Network exposure:
+#   - gRPC (50051) and NATS (4222) are published only on the apps01 Tailscale
+#     address (TRASGO_TAILSCALE_IP), never on the LAN or 0.0.0.0.
+#   - REST (3051) is not published: the reverse proxy reaches it over the
+#     shared proxy network with the alias trasgo-coordinator.
+#   - NATS monitoring (8222) stays on loopback inside its container.
+name: trasgo
+
+x-hardening: &hardening
+  user: "${TRASGO_UID:?set TRASGO_UID in .env}:${TRASGO_GID:?set TRASGO_GID in .env}"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  stop_grace_period: 30s
+
+services:
+  nats:
+    <<: *hardening
+    image: nats:2.15.3-alpine@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a
+    command: ["-c", "/etc/trasgo/nats/nats-server.conf"]
+    ports:
+      - "${TRASGO_TAILSCALE_IP:?set TRASGO_TAILSCALE_IP in .env}:4222:4222"
+    volumes:
+      - ./nats:/etc/trasgo/nats:ro
+      - ./data/nats:/data
+    networks: [internal]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8222/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+
+  coordinator:
+    <<: *hardening
+    image: trasgo-coordinator:${TRASGO_VERSION:?set TRASGO_VERSION in .env}
+    # Secrets and site settings: token, NATS password, S3, job types.
+    env_file: [coordinator.env]
+    # Container layout: fixed here, not in coordinator.env.
+    environment:
+      COORDINATOR_HTTP_ADDR: "0.0.0.0:3051"
+      COORDINATOR_GRPC_ADDR: "0.0.0.0:50051"
+      COORDINATOR_TLS_CERT: /etc/trasgo/grpc/coordinator.crt
+      COORDINATOR_TLS_KEY: /etc/trasgo/grpc/coordinator.key
+      COORDINATOR_TLS_CLIENT_CA: /etc/trasgo/grpc/ca.crt
+      COORDINATOR_NATS_URL: "tls://nats:4222"
+      COORDINATOR_NATS_USER: coordinator
+      COORDINATOR_NATS_CA: /etc/trasgo/nats/ca.crt
+      WORKER_DB_PATH: /data/coordinator.db
+    ports:
+      - "${TRASGO_TAILSCALE_IP:?set TRASGO_TAILSCALE_IP in .env}:50051:50051"
+    tmpfs: [/tmp]
+    volumes:
+      - ./grpc:/etc/trasgo/grpc:ro
+      - ./nats/ca.crt:/etc/trasgo/nats/ca.crt:ro
+      - ./data/coordinator:/data
+    networks:
+      internal: {}
+      proxy:
+        aliases: [trasgo-coordinator]
+    depends_on:
+      nats:
+        condition: service_healthy
+
+networks:
+  internal: {}
+  proxy:
+    external: true
+    name: ${TRASGO_PROXY_NETWORK:-proxy}

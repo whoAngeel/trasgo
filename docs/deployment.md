@@ -8,37 +8,64 @@ propietario. No contienen certificados ni secretos reales.
 
 | Máquina | Componentes | Notas |
 | --- | --- | --- |
-| apps01 | Coordinador, SQLite, NATS (JetStream) | Funciona con el desktop apagado. Reutiliza el RustFS existente. |
-| Desktop (Omarchy) | Worker `desktop-01` y runtimes Python | Usuario sin privilegios con acceso a la GPU. |
-| VM de desarrollo | Compilación y pruebas | Genera binarios, certificados de prueba y validaciones. |
+| apps01 | Coordinador, SQLite, NATS (JetStream) | Stack de Docker Compose en `~/stacks/trasgo`. Funciona con el desktop apagado. Reutiliza el RustFS existente y el Caddy existente. |
+| Desktop (Omarchy) | Worker `desktop-01` y runtimes Python | Servicio systemd con un usuario sin privilegios y acceso a la GPU. |
+| VM de desarrollo | Compilación y pruebas | Genera binarios, la imagen del coordinador, certificados de prueba y validaciones. |
 
-Tráfico de red:
+## Red
 
-| Origen | Destino | Puerto | Protocolo |
-| --- | --- | --- | --- |
-| Desktop | apps01 | `50051` | gRPC con mTLS |
-| Desktop | apps01 | `4222` | NATS con TLS y usuario/contraseña |
-| Desktop | RustFS | `443` | HTTPS (URLs prefirmadas) |
-| apps01 | RustFS | `443` | HTTPS (S3) |
-| Administración | apps01 | `3051` en loopback | REST con token (túnel SSH, ver decisiones pendientes) |
+| Origen | Destino | Puerto | Protocolo | Red |
+| --- | --- | --- | --- | --- |
+| Desktop | apps01 | `50051` | gRPC con mTLS | Solo Tailscale |
+| Desktop | apps01 | `4222` | NATS con TLS y usuario/contraseña | Solo Tailscale |
+| Clientes de la API | Caddy en apps01 | `443` | HTTPS (`trasgo.home.whoangel.work`) y token Bearer | LAN y tailnet |
+| Caddy | Coordinador | `3051` | HTTP dentro de la red Docker `proxy` | Solo Docker |
+| Desktop | RustFS | `443` | HTTPS (URLs prefirmadas) | LAN |
+| apps01 | RustFS | `443` | HTTPS (S3) | LAN |
 
-La API REST escucha solo en `127.0.0.1:3051` (fijo en el binario) y la
-monitorización de NATS solo en `127.0.0.1:8222`.
+Reglas:
+
+- gRPC y NATS se publican solo en la IP de Tailscale de apps01
+  (`TRASGO_TAILSCALE_IP`, la que da `tailscale ip -4`), nunca en `0.0.0.0`
+  ni en la IP de la LAN. `pve` es subnet router de `192.168.1.0/24`: un puerto
+  publicado en la LAN también sería alcanzable desde todo el tailnet a través
+  de esa ruta.
+- El worker se conecta por el nombre MagicDNS de apps01
+  (`apps01.<tailnet>.ts.net`). Los certificados de gRPC y NATS llevan ese
+  nombre y la IP de Tailscale en el SAN.
+- La API REST no se publica en el host. El coordinador escucha en
+  `0.0.0.0:3051` dentro de su contenedor (`COORDINATOR_HTTP_ADDR`) y se une a
+  la red `proxy` con el alias `trasgo-coordinator`. Caddy termina TLS con el
+  certificado comodín `*.home.whoangel.work` y reenvía a ese alias. Cualquier
+  cliente de la LAN o del tailnet que resuelva `*.home.whoangel.work` y tenga
+  el token puede crear jobs.
+- La monitorización de NATS (`8222`) queda en loopback dentro de su
+  contenedor y solo la usa el healthcheck.
+- Recomendado: una ACL de Tailscale que limite `apps01:50051,4222` al
+  desktop. El tailnet incluye dispositivos de otras cuentas; mTLS y la
+  contraseña de NATS ya protegen esos puertos, la ACL añade una barrera.
 
 ## Artefactos
 
 | Archivo | Uso |
 | --- | --- |
 | `deploy/build.sh` | Compilación reproducible de `trasgo-coordinator` y `trasgo-worker`. |
-| `deploy/systemd/trasgo-nats.service` | Broker NATS en apps01. |
-| `deploy/systemd/trasgo-coordinator.service` | Coordinador en apps01. |
-| `deploy/systemd/trasgo-worker.service` | Worker en el desktop. |
-| `deploy/env/coordinator.env.example` | Plantilla de `/etc/trasgo/coordinator.env`. |
+| `deploy/docker/coordinator.Dockerfile` | Imagen del coordinador (distroless static, digest fijado). |
+| `deploy/docker/build-image.sh` | Construye la imagen desde `dist/<commit>` y la guarda en un `.tar.gz`. |
+| `deploy/compose/compose.yaml` | Stack de apps01: NATS y coordinador. |
+| `deploy/compose/compose.env.example` | Plantilla de `~/stacks/trasgo/.env` (versión, IP de Tailscale, UID/GID). |
+| `deploy/compose/Caddyfile.snippet` | Ruta de Caddy para la API REST. |
+| `deploy/compose/docker-wait-tailscale.conf` | Drop-in de `docker.service`: espera la IP de Tailscale al arrancar. |
+| `deploy/env/coordinator.env.example` | Plantilla de `~/stacks/trasgo/coordinator.env` (secretos y S3). |
 | `deploy/env/worker.env.example` | Plantilla de `/etc/trasgo/worker.env`. |
-| `deploy/nats/nats-server.conf` | Configuración segura de NATS (ver `docs/nats-security.md`). |
+| `deploy/systemd/trasgo-worker.service` | Worker en el desktop. |
+| `deploy/nats/nats-server.conf` | Configuración de NATS para el contenedor (ver `docs/nats-security.md`). |
 | `deploy/nats/nats-secrets.conf.example` | Plantilla de las contraseñas de NATS. |
 | `deploy/pki/gen-certs.sh` | Generación de las CA y certificados. |
 | `deploy/validate.sh` | Validación local de todo lo anterior. |
+
+Imágenes fijadas por digest: `nats:2.15.3-alpine` (la versión con la que
+pasan las pruebas de NATS) y `gcr.io/distroless/static-debian12:nonroot`.
 
 ## Compilación
 
@@ -64,27 +91,41 @@ cambia el binario; `BUILDINFO` registra esas versiones. Un árbol con cambios
 sin confirmar se rechaza (`TRASGO_BUILD_ALLOW_DIRTY=1` lo permite y marca el
 commit como `-dirty`).
 
+Imagen del coordinador, a partir de esa salida:
+
+```sh
+deploy/docker/build-image.sh dist/<commit>
+```
+
+Comprueba `SHA256SUMS`, construye `trasgo-coordinator:<commit>` con el binario
+exacto de `dist/<commit>` y deja `trasgo-coordinator-image.tar.gz` (con su
+suma añadida a `SHA256SUMS`) listo para copiar a apps01.
+
 ## Usuarios, directorios y permisos
 
 ### apps01
 
-| Ruta | Propietario | Modo | Contenido |
-| --- | --- | --- | --- |
-| `/opt/trasgo/releases/<commit>/bin/` | `root:root` | `0755` | Binarios de una versión. |
-| `/opt/trasgo/current` | `root:root` | enlace | Apunta a la versión activa. |
-| `/etc/trasgo/coordinator.env` | `root:root` | `0600` | Entorno del coordinador (lo lee systemd). |
-| `/etc/trasgo/grpc/ca.crt`, `coordinator.crt` | `root:root` | `0644` | Certificados públicos de gRPC. |
-| `/etc/trasgo/grpc/coordinator.key` | `root:trasgo` | `0640` | Clave del servidor gRPC. |
-| `/etc/trasgo/nats/nats-server.conf` | `root:nats` | `0640` | Configuración del broker. |
-| `/etc/trasgo/nats/nats-secrets.conf` | `root:nats` | `0640` | Contraseñas de NATS (solo el broker). |
-| `/etc/trasgo/nats/server.key` | `root:nats` | `0640` | Clave del servidor NATS. |
-| `/etc/trasgo/nats/server.crt`, `ca.crt` | `root:root` | `0644` | Certificados públicos de NATS. |
-| `/var/lib/trasgo/` | `trasgo` | `0700` | SQLite (`coordinator.db`, `-wal`, `-shm`). Lo crea systemd (`StateDirectory`). |
-| `/var/lib/nats/jetstream/` | `nats` | `0700` | Almacenamiento de JetStream. Lo crea systemd (`StateDirectory`). |
-| `/var/backups/trasgo/` | `root:root` | `0700` | Copias de seguridad. |
+Todo vive en `~/stacks/trasgo`, propiedad del usuario de apps01 (`angelz`),
+como el resto de stacks. Los contenedores corren con su UID/GID
+(`TRASGO_UID`, `TRASGO_GID`), sistema de archivos de solo lectura, sin
+capacidades y con `no-new-privileges`.
 
-Usuarios de sistema, sin shell ni contraseña: `trasgo` (coordinador) y
-`nats` (broker).
+| Ruta | Modo | Contenido |
+| --- | --- | --- |
+| `compose.yaml` | `0644` | Copia de `deploy/compose/compose.yaml`. |
+| `.env` | `0644` | Variables de Compose (sin secretos). |
+| `coordinator.env` | `0600` | Token REST, contraseña NATS del coordinador, credenciales S3. |
+| `grpc/ca.crt`, `coordinator.crt` | `0644` | Certificados públicos de gRPC. |
+| `grpc/coordinator.key` | `0600` | Clave del servidor gRPC. |
+| `nats/nats-server.conf` | `0644` | Configuración del broker. |
+| `nats/nats-secrets.conf` | `0600` | Contraseñas de NATS (solo el broker). |
+| `nats/server.key` | `0600` | Clave del servidor NATS. |
+| `nats/server.crt`, `ca.crt` | `0644` | Certificados públicos de NATS. |
+| `data/coordinator/` | `0700` | SQLite (`coordinator.db`, `-wal`, `-shm`). |
+| `data/nats/` | `0700` | Almacenamiento de JetStream (`jetstream/`). |
+
+El contenedor de NATS monta `nats/` completo; el del coordinador solo
+`grpc/` y `nats/ca.crt`.
 
 ### Desktop
 
@@ -112,7 +153,7 @@ En una máquina de administración (por ejemplo la VM de desarrollo), fuera de
 apps01 y del desktop:
 
 ```sh
-deploy/pki/gen-certs.sh ~/trasgo-pki <nombre-dns-de-apps01> [<ip-de-apps01> ...]
+deploy/pki/gen-certs.sh ~/trasgo-pki apps01.<tailnet>.ts.net <ip-tailscale-de-apps01>
 ```
 
 El script crea dos CA independientes (gRPC y NATS), rechaza un directorio
@@ -125,20 +166,20 @@ Distribución:
 | Archivo | Destino | Nunca a |
 | --- | --- | --- |
 | `grpc/ca.key`, `nats/ca.key` | Quedan fuera de línea en la máquina de administración. | Ningún servidor. |
-| `grpc/ca.crt` | apps01 y desktop: `/etc/trasgo/grpc/ca.crt`. | — |
-| `grpc/coordinator.crt`, `.key` | apps01: `/etc/trasgo/grpc/`. | Desktop. |
+| `grpc/ca.crt` | apps01: `~/stacks/trasgo/grpc/`; desktop: `/etc/trasgo/grpc/`. | — |
+| `grpc/coordinator.crt`, `.key` | apps01: `~/stacks/trasgo/grpc/`. | Desktop. |
 | `grpc/desktop-01.crt`, `.key` | Desktop: `/etc/trasgo/grpc/`. | apps01. |
-| `nats/ca.crt` | apps01 y desktop: `/etc/trasgo/nats/ca.crt`. | — |
-| `nats/server.crt`, `.key` | apps01: `/etc/trasgo/nats/`. | Desktop. |
+| `nats/ca.crt` | apps01: `~/stacks/trasgo/nats/`; desktop: `/etc/trasgo/nats/`. | — |
+| `nats/server.crt`, `.key` | apps01: `~/stacks/trasgo/nats/`. | Desktop. |
 
-Copiar con `scp` y ajustar propietario y modo según las tablas anteriores.
-Las direcciones que use el worker (`WORKER_COORDINATOR_ADDR`,
-`WORKER_NATS_URL`) y la del coordinador (`COORDINATOR_NATS_URL`) deben
+Copiar con `scp` y ajustar el modo según las tablas anteriores. Las
+direcciones del worker (`WORKER_COORDINATOR_ADDR`, `WORKER_NATS_URL`) deben
 coincidir con un nombre o IP del SAN. El certificado de NATS incluye además
-`localhost` y `127.0.0.1`, útiles solo si el broker escucha en loopback.
+`nats` (nombre del servicio, que usa el coordinador dentro del stack),
+`localhost` y `127.0.0.1`.
 
 Renovación: generar un certificado final nuevo con la CA guardada, sustituir
-el archivo y reiniciar el servicio que lo usa. Detalle de mTLS en
+el archivo y reiniciar el contenedor o servicio que lo usa. Detalle de mTLS en
 `docs/grpc-mtls.md`.
 
 ## Secretos
@@ -151,58 +192,82 @@ el archivo y reiniciar el servicio que lo usa. Detalle de mTLS en
 | Credenciales S3 | RustFS | `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` en `coordinator.env`. El worker no las recibe. |
 
 En `nats-secrets.conf` las contraseñas van entre comillas dobles (ver
-`docs/nats-security.md`). En los archivos de entorno de systemd van sin
+`docs/nats-security.md`). En `coordinator.env` y `worker.env` van sin
 comillas.
 
-## NATS en apps01
+## Stack en apps01
 
-1. Instalar `nats-server` en `/usr/local/bin` (versión 2.11 o posterior; la
-   configuración se validó con 2.11.17 y 2.15.3).
-2. Copiar `deploy/nats/nats-server.conf` a `/etc/trasgo/nats/` y ajustar:
-   - `listen`: la dirección de apps01 que alcanza el desktop, con el puerto
-     `4222` (no `0.0.0.0` si hay una interfaz concreta). El coordinador se
-     conecta a esa misma dirección (`COORDINATOR_NATS_URL`), no a
-     `localhost`;
-   - `cert_file`, `key_file`: `/etc/trasgo/nats/server.crt` y `server.key`
-     (rutas por defecto);
-   - `store_dir`: `/var/lib/nats/jetstream` (ruta por defecto).
-3. Crear `/etc/trasgo/nats/nats-secrets.conf` a partir de la plantilla.
-4. Validar y arrancar:
+### Preparación (una vez)
+
+1. Drop-in de Docker para que espere la IP de Tailscale al arrancar. Sin él,
+   un arranque en el que Docker se adelante a `tailscaled` deja los
+   contenedores sin poder publicar sus puertos:
 
    ```sh
-   sudo -u nats nats-server -t -c /etc/trasgo/nats/nats-server.conf
-   sudo install -m 0644 deploy/systemd/trasgo-nats.service /etc/systemd/system/
+   sudo install -d /etc/systemd/system/docker.service.d
+   sudo install -m 0644 deploy/compose/docker-wait-tailscale.conf \
+     /etc/systemd/system/docker.service.d/10-wait-tailscale.conf
    sudo systemctl daemon-reload
-   sudo systemctl enable --now trasgo-nats
    ```
 
-Los permisos de `coordinator` y `worker` no cambian respecto a la
-configuración de referencia. No hay usuario administrador.
+   Espera como mucho 60 s; después Docker arranca igual y el resto de stacks
+   no se ve afectado.
+2. Ruta de Caddy: añadir `deploy/compose/Caddyfile.snippet` al Caddyfile
+   antes del `handle { abort }` final, y validar y recargar como indica
+   `services/caddy.md` del repo homelab. Editar el archivo en sitio (es un
+   bind mount de un solo archivo).
+3. Registro DNS: `trasgo.home.whoangel.work` ya resuelve por el comodín
+   `*.home` de AdGuard y Cloudflare.
 
-## Coordinador en apps01
+### Instalación
 
-1. Instalar los binarios de una versión:
+1. Crear el directorio y copiar los archivos:
 
    ```sh
-   sudo install -d -m 0755 /opt/trasgo/releases/<commit>/bin
-   sudo install -m 0755 trasgo-coordinator /opt/trasgo/releases/<commit>/bin/
-   sudo ln -sfn /opt/trasgo/releases/<commit> /opt/trasgo/current
+   install -d -m 0755 ~/stacks/trasgo ~/stacks/trasgo/grpc ~/stacks/trasgo/nats
+   install -d -m 0700 ~/stacks/trasgo/data/coordinator ~/stacks/trasgo/data/nats
    ```
 
-   Antes, comprobar `sha256sum -c SHA256SUMS` en el directorio de `dist/`.
-2. Crear `/etc/trasgo/coordinator.env` desde la plantilla. La dirección de
-   `COORDINATOR_GRPC_ADDR` debe ser la que alcanza el desktop.
-3. Instalar y arrancar la unidad:
+   - `compose.yaml` desde `deploy/compose/`;
+   - `.env` desde `compose.env.example`: `TRASGO_VERSION` (commit),
+     `TRASGO_TAILSCALE_IP` (`tailscale ip -4`), `TRASGO_UID`/`TRASGO_GID`
+     (`id -u`, `id -g`);
+   - `coordinator.env` desde `deploy/env/coordinator.env.example`, modo `0600`;
+   - `nats/nats-server.conf` desde `deploy/nats/` (sin cambios) y
+     `nats/nats-secrets.conf` desde su plantilla, modo `0600`;
+   - los certificados según la tabla de distribución.
+2. Cargar la imagen (copiada desde `dist/<commit>`):
 
    ```sh
-   sudo install -m 0644 deploy/systemd/trasgo-coordinator.service /etc/systemd/system/
-   sudo systemctl daemon-reload
-   sudo systemctl enable --now trasgo-coordinator
+   sha256sum -c --ignore-missing SHA256SUMS
+   gunzip -c trasgo-coordinator-image.tar.gz | docker load
    ```
 
-Al arrancar, el coordinador aplica las migraciones de SQLite pendientes y
-crea o actualiza la topología de JetStream sin borrarla. No depende de ningún
-worker. Si NATS no está disponible, termina con error y systemd lo reinicia.
+3. Validar y arrancar:
+
+   ```sh
+   cd ~/stacks/trasgo
+   docker compose config -q
+   docker compose run --rm --no-deps nats -t -c /etc/trasgo/nats/nats-server.conf
+   docker compose up -d
+   docker compose ps
+   ```
+
+4. Comprobar desde un cliente de la LAN o del tailnet:
+
+   ```sh
+   curl https://trasgo.home.whoangel.work/health
+   curl -H "Authorization: Bearer $TOKEN" https://trasgo.home.whoangel.work/api/v1/workers
+   ```
+
+El coordinador arranca cuando el healthcheck de NATS pasa. Al arrancar
+aplica las migraciones de SQLite pendientes y crea o actualiza la topología de
+JetStream sin borrarla. No depende de ningún worker. Si NATS cae, el
+coordinador termina con error y Docker lo reinicia (`restart:
+unless-stopped`).
+
+Los permisos de los usuarios `coordinator` y `worker` de NATS no cambian
+respecto a la configuración de referencia. No hay usuario administrador.
 
 ## Worker en el desktop
 
@@ -241,9 +306,17 @@ el documento del catálogo del runtime; si falla, no se registra ni consume.
 
 1. Crear el usuario `trasgo-worker` (sistema, sin shell). Si el driver
    restringe `/dev/nvidia*`, la unidad ya añade el grupo `video`.
-2. Instalar `trasgo-worker` en `/opt/trasgo/releases/<commit>/bin/` y el
-   enlace `/opt/trasgo/current`, como en apps01.
-3. Crear `/etc/trasgo/worker.env` desde la plantilla.
+2. Instalar el binario de una versión, tras comprobar
+   `sha256sum -c SHA256SUMS` en `dist/<commit>`:
+
+   ```sh
+   sudo install -d -m 0755 /opt/trasgo/releases/<commit>/bin
+   sudo install -m 0755 trasgo-worker /opt/trasgo/releases/<commit>/bin/
+   sudo ln -sfn /opt/trasgo/releases/<commit> /opt/trasgo/current
+   ```
+3. Crear `/etc/trasgo/worker.env` desde la plantilla, con el nombre MagicDNS
+   de apps01 en `WORKER_COORDINATOR_ADDR` y `WORKER_NATS_URL`. El desktop
+   debe estar conectado al tailnet.
 4. Instalar y arrancar la unidad:
 
    ```sh
@@ -258,28 +331,31 @@ la primera puesta en marcha debe confirmar la prueba OCR de arranque.
 
 ## Operación
 
-| Acción | Comando |
-| --- | --- |
-| Estado | `systemctl status trasgo-coordinator` (o `trasgo-nats`, `trasgo-worker`) |
-| Logs | `journalctl -u trasgo-coordinator -f` |
-| Logs desde un momento | `journalctl -u trasgo-worker --since "1 hour ago"` |
-| Parada | `sudo systemctl stop trasgo-worker` |
-| Arranque | `sudo systemctl start trasgo-worker` |
-| Reinicio | `sudo systemctl restart trasgo-coordinator` |
+| Acción | apps01 (en `~/stacks/trasgo`) | Desktop |
+| --- | --- | --- |
+| Estado | `docker compose ps` | `systemctl status trasgo-worker` |
+| Logs | `docker compose logs -f coordinator` (o `nats`) | `journalctl -u trasgo-worker -f` |
+| Logs desde un momento | `docker compose logs --since 1h coordinator` | `journalctl -u trasgo-worker --since "1 hour ago"` |
+| Parada | `docker compose stop` | `sudo systemctl stop trasgo-worker` |
+| Arranque | `docker compose up -d` | `sudo systemctl start trasgo-worker` |
+| Reinicio | `docker compose restart coordinator` | `sudo systemctl restart trasgo-worker` |
 
-Orden de arranque en apps01: `trasgo-nats` y después `trasgo-coordinator`
-(la unidad del coordinador ya lo declara). El worker puede arrancar antes o
-después: reintenta la conexión con espera exponencial (hasta 30 s).
+Los logs de acceso de Gin muestran la IP de Caddy, no la del cliente: el
+coordinador no confía en `X-Forwarded-For` (ver `docs/rest-auth.md`).
+
+El worker puede arrancar antes o después que el stack: reintenta la conexión
+con espera exponencial (hasta 30 s).
 
 ### Control remoto de disponibilidad
 
-Se conserva sin cambios. Desde apps01, o por un túnel SSH al puerto 3051:
+Se conserva sin cambios, ahora por la ruta de Caddy:
 
 ```sh
+API=https://trasgo.home.whoangel.work
 curl -H "Authorization: Bearer $TOKEN" -X PUT \
   -H 'Content-Type: application/json' -d '{"desired_mode":"paused"}' \
-  http://127.0.0.1:3051/api/v1/workers/desktop-01/availability
-curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:3051/api/v1/workers/desktop-01
+  $API/api/v1/workers/desktop-01/availability
+curl -H "Authorization: Bearer $TOKEN" $API/api/v1/workers/desktop-01
 ```
 
 El modo deseado persiste en SQLite y el worker lo aplica en el siguiente
@@ -298,82 +374,46 @@ por reentrega o por el reaper al vencer el lease. Para no perder trabajo:
 
 ## Actualización
 
-1. Compilar el nuevo commit en la VM (`deploy/build.sh`) y copiar `dist/`.
-2. En apps01, hacer una copia de seguridad (sección siguiente): las
-   migraciones de SQLite se aplican al arrancar y no tienen vuelta atrás
-   automática.
-3. Instalar la nueva versión en `/opt/trasgo/releases/<commit>/` y cambiar
-   `/opt/trasgo/current`.
-4. `sudo systemctl restart trasgo-coordinator` y comprobar los logs.
-5. En el desktop, pausar el worker, instalar la versión, reiniciar
+1. Compilar el nuevo commit en la VM (`deploy/build.sh` y
+   `deploy/docker/build-image.sh`) y copiar `dist/<commit>`.
+2. En apps01, cargar la imagen (`docker load`). Las migraciones de SQLite se
+   aplican al arrancar y no tienen vuelta atrás automática: copiar antes
+   `data/coordinator/` con el stack detenido.
+3. Cambiar `TRASGO_VERSION` en `.env` y ejecutar `docker compose up -d`;
+   revisar `docker compose logs coordinator`.
+4. En el desktop, pausar el worker, instalar la versión, reiniciar
    `trasgo-worker` y reanudar.
-6. Si cambian los lockfiles o los modelos del runtime, reinstalar el runtime
+5. Si cambian los lockfiles o los modelos del runtime, reinstalar el runtime
    como en la instalación inicial, con el worker detenido.
 
-Vuelta atrás: apuntar `/opt/trasgo/current` a la versión anterior y
-reiniciar. Si la versión nueva aplicó migraciones, restaurar también la copia
-de SQLite tomada en el paso 2.
+Vuelta atrás: volver a la `TRASGO_VERSION` anterior (la imagen sigue cargada)
+y `docker compose up -d`; en el desktop, apuntar `/opt/trasgo/current` a la
+versión anterior. Si la versión nueva aplicó migraciones, restaurar también
+la copia de `data/coordinator/`.
 
 ## Copia de seguridad y restauración
 
-### Qué se copia
+Pendiente de diseño por el propietario. Datos a cubrir:
 
-| Dato | Ubicación | Método |
-| --- | --- | --- |
-| SQLite | `/var/lib/trasgo/coordinator.db` (+ `-wal`, `-shm`) | Copia con el coordinador detenido. |
-| JetStream | `/var/lib/nats/jetstream/` | Copia con el broker detenido. |
-| Documentos | RustFS, `documents/<id>/original` | Mecanismo propio de RustFS (ver decisiones pendientes). Nunca se borran objetos. |
-| Configuración | `/etc/trasgo/` | Copia cifrada; contiene secretos. |
+| Dato | Ubicación |
+| --- | --- |
+| SQLite | `~/stacks/trasgo/data/coordinator/` (`coordinator.db`, `-wal`, `-shm`) |
+| JetStream | `~/stacks/trasgo/data/nats/` |
+| Configuración y secretos | `~/stacks/trasgo/` (`.env`, `coordinator.env`, `grpc/`, `nats/`) |
+| Documentos | RustFS, `documents/<id>/original`. Nunca se borran objetos. |
 
-### Copia consistente
+Restricciones que el procedimiento debe respetar:
 
-SQLite y JetStream se copian juntos para que la cola y la base correspondan
-al mismo instante. El worker puede seguir encendido: se reconecta solo.
-
-```sh
-ts=$(date -u +%Y%m%dT%H%M%SZ)
-dst=/var/backups/trasgo/$ts
-sudo install -d -m 0700 "$dst"
-sudo systemctl stop trasgo-coordinator
-sudo systemctl stop trasgo-nats
-sudo cp -a /var/lib/trasgo/. "$dst/sqlite/"
-sudo cp -a /var/lib/nats/jetstream/. "$dst/jetstream/"
-sudo systemctl start trasgo-nats
-sudo systemctl start trasgo-coordinator
-sudo python3 -c "import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute('PRAGMA integrity_check').fetchone()[0])" "$dst/sqlite/coordinator.db"
-```
-
-La comprobación debe imprimir `ok`. La base usa WAL: si existen
-`coordinator.db-wal` y `-shm`, se copian juntos (`cp -a` copia todo el
-directorio).
-
-Los documentos se suben una vez y no se modifican. Una copia de RustFS tomada
-después de la copia de SQLite contiene todos los objetos que esa base
-referencia.
-
-### Restauración
-
-Con el worker pausado o detenido:
-
-```sh
-sudo systemctl stop trasgo-coordinator trasgo-nats
-sudo rsync -a --delete "$dst/sqlite/" /var/lib/trasgo/
-sudo rsync -a --delete "$dst/jetstream/" /var/lib/nats/jetstream/
-sudo chown -R trasgo:trasgo /var/lib/trasgo
-sudo chown -R nats:nats /var/lib/nats/jetstream
-sudo systemctl start trasgo-nats trasgo-coordinator
-```
-
-Después de restaurar:
-
-- Los jobs que estaban en curso se recuperan por el reaper y las entregas
-  pendientes por JetStream; el outbox vuelve a publicar lo que no llegó a
-  publicarse.
-- Los documentos que quedaron en `uploading` los resuelve la reconciliación
-  de documentos.
-- La base restaurada puede tener una revisión de modo deseado menor que la
-  aplicada por el worker, que la ignora. Reiniciar `trasgo-worker` (empieza
-  sin revisión aplicada) o escribir un modo nuevo con `PUT`.
+- SQLite y JetStream se copian juntos y con el stack detenido
+  (`docker compose stop`), para que la cola y la base correspondan al mismo
+  instante. Copiar el directorio completo: la base usa WAL.
+- El backup actual de `~/stacks` del homelab ya incluye estos directorios,
+  pero sin detener el stack la copia puede no ser consistente.
+- Tras una restauración, la base puede tener una revisión de modo deseado
+  menor que la aplicada por el worker, que la ignora: reiniciar
+  `trasgo-worker` (empieza sin revisión aplicada) o escribir un modo nuevo con
+  `PUT`. Los jobs en curso los recupera el reaper, las entregas pendientes
+  JetStream y el outbox republica lo que faltaba.
 
 ## Validación local
 
@@ -385,32 +425,36 @@ NATS_SERVER_BIN=/ruta/nats-server deploy/validate.sh --smoke
 Comprueba:
 
 - la sintaxis de los scripts;
-- que cada variable de las plantillas la lean los binarios;
-- las unidades con `systemd-analyze verify`;
-- los certificados de `gen-certs.sh`;
-- `nats-server.conf` con contraseñas con forma de número, en `nats-server`
-  y en la imagen `nats:2.11-alpine` si está disponible.
+- que cada variable de las plantillas y del `environment` de `compose.yaml`
+  la lean los binarios;
+- la unidad del worker con `systemd-analyze verify`;
+- los certificados de `gen-certs.sh` (incluido el SAN `nats`);
+- `nats-server.conf` con contraseñas con forma de número, en `nats-server` y
+  en la imagen fijada en `compose.yaml`;
+- `compose.yaml` renderizado desde las plantillas, con `docker compose config`.
 
-`--smoke` arranca en loopback NATS, el coordinador y el worker (sin runtimes
-Python) con la configuración renderizada desde las plantillas y los
-certificados generados, y comprueba que el worker se registra por mTLS y
-consume por NATS con TLS.
+`--smoke` construye la imagen del coordinador y levanta el stack con
+`TRASGO_TAILSCALE_IP=127.0.0.2` y una red `proxy` temporal. Comprueba que:
+
+- `/health` responde y `/api/v1` sin token da `401` desde la red `proxy`,
+  como lo vería Caddy;
+- el coordinador publica solo `50051` y NATS solo `4222`, ambos en
+  `127.0.0.2`; `3051` no se publica;
+- el worker (binario en el host, sin runtimes Python) se registra por mTLS,
+  consume por NATS con TLS y queda `idle`.
+
+Al terminar elimina el proyecto, la red y la imagen de prueba.
 
 ## Decisiones pendientes del propietario
 
-1. **Red de apps01:** nombre DNS e IP para los SAN; interfaz de escucha de
-   gRPC (`50051`) y NATS (`4222`); reglas de firewall que limiten ambos
-   puertos al desktop.
-2. **Acceso a REST:** túnel SSH al puerto `3051` o un proxy inverso con TLS
-   en apps01 (la API solo escucha en loopback).
-3. **Instalación de NATS:** binario oficial en `/usr/local/bin` (unidad
-   provista) o contenedor; versión a fijar (validado con 2.11.17 y 2.15.3).
-4. **Custodia de las CA:** dónde quedan `grpc/ca.key` y `nats/ca.key` fuera
+Resueltas: apps01 en Docker Compose; gRPC y NATS solo por Tailscale; REST por
+Caddy en `trasgo.home.whoangel.work`; NATS `2.15.3` en contenedor.
+
+1. **ACL de Tailscale:** limitar `apps01:50051,4222` al desktop.
+2. **Custodia de las CA:** dónde quedan `grpc/ca.key` y `nats/ca.key` fuera
    de línea, y la política de renovación de certificados.
-5. **Copias de RustFS:** mecanismo, destino y retención de los documentos;
-   destino externo y retención de `/var/backups/trasgo`.
-6. **Runtime matmul:** habilitarlo o no en el desktop (`WORKER_PYTHON`).
-7. **Python de los runtimes:** intérprete descargado por `uv`
+3. **Copias de seguridad:** procedimiento, destino y retención de
+   `~/stacks/trasgo/data` y de RustFS.
+4. **Runtime matmul:** habilitarlo o no en el desktop (`WORKER_PYTHON`).
+5. **Python de los runtimes:** intérprete descargado por `uv`
    (`/opt/trasgo/python`) o el del sistema.
-8. **Herramientas en apps01:** si se instala `sqlite3` para copias en
-   caliente (`.backup`) en lugar de detener el coordinador.

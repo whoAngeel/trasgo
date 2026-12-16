@@ -1,0 +1,7 @@
+# Route for the Trasgo REST API, to add to the apps01 Caddyfile before the
+# final `handle { abort }`. The coordinator container joins the proxy network
+# with the alias trasgo-coordinator; port 3051 is not published on the host.
+@trasgo host trasgo.home.whoangel.work
+handle @trasgo {
+	reverse_proxy trasgo-coordinator:3051
+}
