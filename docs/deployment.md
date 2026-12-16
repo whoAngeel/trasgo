@@ -212,12 +212,16 @@ comillas.
 
    Espera como mucho 60 s; después Docker arranca igual y el resto de stacks
    no se ve afectado.
-2. Ruta de Caddy: añadir `deploy/compose/Caddyfile.snippet` al Caddyfile
+2. Tailscale: apps01 y el desktop en el tailnet, con MagicDNS y el
+   vencimiento de claves desactivado en ambos nodos (si una clave vence, el
+   worker pierde el coordinador).
+3. Ruta de Caddy: añadir `deploy/compose/Caddyfile.snippet` al Caddyfile
    antes del `handle { abort }` final, y validar y recargar como indica
    `services/caddy.md` del repo homelab. Editar el archivo en sitio (es un
    bind mount de un solo archivo).
-3. Registro DNS: `trasgo.home.whoangel.work` ya resuelve por el comodín
-   `*.home` de AdGuard y Cloudflare.
+4. Registro DNS: `trasgo.home.whoangel.work` ya resuelve por el comodín
+   `*.home` de AdGuard y Cloudflare (solo DNS). No se crean registros para
+   gRPC ni NATS ni se usa el proxy de Cloudflare.
 
 ### Instalación
 
@@ -450,7 +454,20 @@ Al terminar elimina el proyecto, la red y la imagen de prueba.
 Resueltas: apps01 en Docker Compose; gRPC y NATS solo por Tailscale; REST por
 Caddy en `trasgo.home.whoangel.work`; NATS `2.15.3` en contenedor.
 
-1. **ACL de Tailscale:** limitar `apps01:50051,4222` al desktop.
+1. **ACL de Tailscale (pendiente, se continúa sin ella):** limitar
+   `apps01:50051,4222` al desktop. Las ACL de Tailscale solo permiten, así
+   que hay que sustituir la política "todos a todo" por permisos explícitos
+   que conserven el acceso actual (Tailscale SSH, monitoreo de `moseb-srv`,
+   subnet route `192.168.1.0/24`, cuentas ajenas). Regla de Trasgo, con
+   `hosts` por IP de Tailscale en lugar de tags (un tag cambia el dueño del
+   nodo y afecta a Tailscale SSH):
+
+   ```json
+   { "src": ["angel-pc"], "dst": ["apps01"], "ip": ["tcp:50051", "tcp:4222"] }
+   ```
+
+   Mientras tanto, mTLS en gRPC y TLS con contraseña en NATS protegen ambos
+   puertos frente a otros dispositivos del tailnet.
 2. **Custodia de las CA:** dónde quedan `grpc/ca.key` y `nats/ca.key` fuera
    de línea, y la política de renovación de certificados.
 3. **Copias de seguridad:** procedimiento, destino y retención de
