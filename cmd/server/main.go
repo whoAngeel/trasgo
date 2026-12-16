@@ -19,6 +19,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	pb "github.com/whoAngeel/worker/gen/worker/v1"
+	"github.com/whoAngeel/worker/internal/buildinfo"
 	"github.com/whoAngeel/worker/internal/document"
 	"github.com/whoAngeel/worker/internal/grpcapi"
 	"github.com/whoAngeel/worker/internal/grpctls"
@@ -204,6 +205,10 @@ func (s *workerServer) GetWorker(
 }
 
 func main() {
+	if buildinfo.PrintIfRequested(os.Stdout, "trasgo-coordinator", os.Args) {
+		return
+	}
+	log.Printf("trasgo-coordinator %s", buildinfo.Version())
 	if err := run(); err != nil {
 		log.Fatalf("coordinator: %v", err)
 	}

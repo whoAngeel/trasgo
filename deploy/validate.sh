@@ -42,7 +42,7 @@ cleanup() {
 	if [[ -n "$STACK_UP" ]]; then
 		docker compose -p "$RUN_ID" --project-directory "$STACK_UP" down -v --remove-orphans >/dev/null 2>&1 || true
 		docker network rm "$RUN_ID" >/dev/null 2>&1 || true
-		docker image rm "trasgo-coordinator:$RUN_ID" >/dev/null 2>&1 || true
+		docker image rm "ghcr.io/whoangeel/trasgo-coordinator:$RUN_ID" >/dev/null 2>&1 || true
 	fi
 	rm -rf "$TMP"
 }
@@ -250,7 +250,7 @@ smoke() {
 	CGO_ENABLED=0 go build -trimpath -o "$dir/image/trasgo-coordinator" "$ROOT/cmd/server"
 	go build -o "$dir/worker" "$ROOT/cmd/stream-client"
 	docker build -q --pull=false -f "$ROOT/deploy/docker/coordinator.Dockerfile" \
-		-t "trasgo-coordinator:$RUN_ID" "$dir/image" >/dev/null
+		-t "ghcr.io/whoangeel/trasgo-coordinator:$RUN_ID" "$dir/image" >/dev/null
 
 	render_stack "$stack" 127.0.0.2 "$RUN_ID" "$RUN_ID"
 	docker network create "$RUN_ID" >/dev/null

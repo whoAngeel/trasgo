@@ -52,6 +52,7 @@ Reglas:
 | `deploy/build.sh` | Compilación reproducible de `trasgo-coordinator` y `trasgo-worker`. |
 | `deploy/docker/coordinator.Dockerfile` | Imagen del coordinador (distroless static, digest fijado). |
 | `deploy/docker/build-image.sh` | Construye la imagen desde `dist/<commit>` y la guarda en un `.tar.gz`. |
+| `.github/workflows/ci.yml`, `release.yml` | CI y publicación de versiones (ver `docs/releases.md`). |
 | `deploy/compose/compose.yaml` | Stack de apps01: NATS y coordinador. |
 | `deploy/compose/compose.env.example` | Plantilla de `~/stacks/trasgo/.env` (versión, IP de Tailscale, UID/GID). |
 | `deploy/compose/Caddyfile.snippet` | Ruta de Caddy para la API REST. |
@@ -69,7 +70,10 @@ pasan las pruebas de NATS) y `gcr.io/distroless/static-debian12:nonroot`.
 
 ## Compilación
 
-En la VM de desarrollo, con el árbol limpio:
+Las versiones publicadas las compila GitHub Actions al crear un tag
+`vX.Y.Z` (ver `docs/releases.md`): binarios en el GitHub Release e imagen en
+GHCR. Esta sección describe la misma compilación, que también puede hacerse a
+mano en la VM de desarrollo, con el árbol limpio:
 
 ```sh
 deploy/build.sh            # salida en dist/<commit>/
@@ -79,8 +83,9 @@ Genera, para `linux/amd64` y sin cgo:
 
 - `trasgo-coordinator` (desde `cmd/server`);
 - `trasgo-worker` (desde `cmd/stream-client`);
-- `BUILDINFO`, con el commit y las versiones de Go, `protoc`, `protoc-gen-go` y
-  `protoc-gen-go-grpc`;
+- `BUILDINFO`, con la versión (`vX.Y.Z` si el commit tiene ese tag; si no,
+  la pseudo-versión de Go), el commit y las versiones de Go, `protoc`,
+  `protoc-gen-go` y `protoc-gen-go-grpc`;
 - `SHA256SUMS`.
 
 La compilación es reproducible: el mismo commit, con la misma versión de Go y
@@ -97,9 +102,13 @@ Imagen del coordinador, a partir de esa salida:
 deploy/docker/build-image.sh dist/<commit>
 ```
 
-Comprueba `SHA256SUMS`, construye `trasgo-coordinator:<commit>` con el binario
-exacto de `dist/<commit>` y deja `trasgo-coordinator-image.tar.gz` (con su
-suma añadida a `SHA256SUMS`) listo para copiar a apps01.
+Comprueba `SHA256SUMS`, construye
+`ghcr.io/whoangeel/trasgo-coordinator:<versión>` con el binario exacto de
+`dist/<commit>` y deja `trasgo-coordinator-image.tar.gz` (con su suma añadida
+a `SHA256SUMS`).
+
+Los dos binarios informan su versión con `--version` y la registran en el
+log al arrancar.
 
 ## Usuarios, directorios y permisos
 
@@ -131,7 +140,7 @@ El contenedor de NATS monta `nats/` completo; el del coordinador solo
 
 | Ruta | Propietario | Modo | Contenido |
 | --- | --- | --- | --- |
-| `/opt/trasgo/releases/<commit>/bin/` | `root:root` | `0755` | Binario del worker. |
+| `/opt/trasgo/releases/<versión>/bin/` | `root:root` | `0755` | Binario del worker. |
 | `/opt/trasgo/current` | `root:root` | enlace | Versión activa. |
 | `/opt/trasgo/runtime/paddleocr/` | `root:root` | `0755` | Runtime OCR, su `.venv` y `models/`. |
 | `/opt/trasgo/runtime/python/` | `root:root` | `0755` | Runtime matmul (opcional). |
@@ -233,19 +242,23 @@ comillas.
    ```
 
    - `compose.yaml` desde `deploy/compose/`;
-   - `.env` desde `compose.env.example`: `TRASGO_VERSION` (commit),
+   - `.env` desde `compose.env.example`: `TRASGO_VERSION` (`vX.Y.Z`),
      `TRASGO_TAILSCALE_IP` (`tailscale ip -4`), `TRASGO_UID`/`TRASGO_GID`
      (`id -u`, `id -g`);
    - `coordinator.env` desde `deploy/env/coordinator.env.example`, modo `0600`;
    - `nats/nats-server.conf` desde `deploy/nats/` (sin cambios) y
      `nats/nats-secrets.conf` desde su plantilla, modo `0600`;
    - los certificados según la tabla de distribución.
-2. Cargar la imagen (copiada desde `dist/<commit>`):
+2. Descargar la imagen de GHCR:
 
    ```sh
-   sha256sum -c --ignore-missing SHA256SUMS
-   gunzip -c trasgo-coordinator-image.tar.gz | docker load
+   cd ~/stacks/trasgo
+   docker compose pull coordinator
    ```
+
+   Sin acceso a GHCR, la alternativa es el `trasgo-coordinator-image.tar.gz`
+   del GitHub Release: `sha256sum -c --ignore-missing SHA256SUMS` y
+   `gunzip -c trasgo-coordinator-image.tar.gz | docker load`.
 
 3. Validar y arrancar:
 
@@ -277,12 +290,12 @@ respecto a la configuración de referencia. No hay usuario administrador.
 
 ### Runtimes Python
 
-Los runtimes se instalan desde los lockfiles del commit desplegado, con `uv`
-y como `root`, de modo que el servicio solo puede leerlos:
+Los runtimes se instalan desde los lockfiles de la versión desplegada, con
+`uv` y como `root`, de modo que el servicio solo puede leerlos:
 
 ```sh
 sudo install -d -m 0755 /opt/trasgo/runtime /opt/trasgo/python
-git archive <commit> runtime/paddleocr runtime/python | sudo tar -x -C /opt/trasgo/
+git archive vX.Y.Z runtime/paddleocr runtime/python | sudo tar -x -C /opt/trasgo/
 cd /opt/trasgo/runtime/paddleocr
 sudo env UV_PYTHON_INSTALL_DIR=/opt/trasgo/python uv sync --locked --no-dev
 sudo env UV_PYTHON_INSTALL_DIR=/opt/trasgo/python uv run --no-sync hf download \
@@ -300,6 +313,12 @@ sudo env UV_PYTHON_INSTALL_DIR=/opt/trasgo/python uv run --no-sync hf download \
 - Las revisiones de los modelos son las fijadas en
   `runtime/paddleocr/README.md`; el runtime comprueba esas revisiones y nunca
   descarga.
+- Espacio en disco: el `.venv` ocupa unos 6 GB y los modelos unos 2-3 GB;
+  durante `uv sync` la caché de `uv` de `root` ocupa otros 4-7 GB, que se
+  liberan después con `sudo uv cache clean`.
+- En btrfs, `No space left on device` con espacio libre según `df` indica
+  que no queda espacio sin asignar (`btrfs filesystem usage -T /`, campo
+  `Device unallocated`); `btrfs balance start -dusage=10 /` lo recupera.
 - El runtime matmul (`runtime/python`) se instala igual con
   `uv sync --locked --no-dev`, solo si se habilita `WORKER_PYTHON`.
 
@@ -310,13 +329,16 @@ el documento del catálogo del runtime; si falla, no se registra ni consume.
 
 1. Crear el usuario `trasgo-worker` (sistema, sin shell). Si el driver
    restringe `/dev/nvidia*`, la unidad ya añade el grupo `video`.
-2. Instalar el binario de una versión, tras comprobar
-   `sha256sum -c SHA256SUMS` en `dist/<commit>`:
+2. Instalar el binario de una versión desde su GitHub Release:
 
    ```sh
-   sudo install -d -m 0755 /opt/trasgo/releases/<commit>/bin
-   sudo install -m 0755 trasgo-worker /opt/trasgo/releases/<commit>/bin/
-   sudo ln -sfn /opt/trasgo/releases/<commit> /opt/trasgo/current
+   V=vX.Y.Z
+   gh release download $V -R whoAngeel/trasgo -p trasgo-worker -p SHA256SUMS -D /tmp/trasgo-$V
+   (cd /tmp/trasgo-$V && sha256sum -c --ignore-missing SHA256SUMS)
+   sudo install -d -m 0755 /opt/trasgo/releases/$V/bin
+   sudo install -m 0755 /tmp/trasgo-$V/trasgo-worker /opt/trasgo/releases/$V/bin/
+   sudo ln -sfn /opt/trasgo/releases/$V /opt/trasgo/current
+   /opt/trasgo/current/bin/trasgo-worker --version
    ```
 3. Crear `/etc/trasgo/worker.env` desde la plantilla, con el nombre MagicDNS
    de apps01 en `WORKER_COORDINATOR_ADDR` y `WORKER_NATS_URL`. El desktop
@@ -330,8 +352,8 @@ el documento del catálogo del runtime; si falla, no se registra ni consume.
    ```
 
 La unidad aplica endurecimiento compatible con CUDA (sin `PrivateDevices` ni
-`MemoryDenyWriteExecute`). Esta combinación no se probó todavía con la GPU:
-la primera puesta en marcha debe confirmar la prueba OCR de arranque.
+`MemoryDenyWriteExecute`). Verificado en el despliegue del 2026-12-16: la
+prueba OCR de arranque pasa en la RTX 4070 bajo esta unidad.
 
 ## Operación
 
@@ -378,20 +400,22 @@ por reentrega o por el reaper al vencer el lease. Para no perder trabajo:
 
 ## Actualización
 
-1. Compilar el nuevo commit en la VM (`deploy/build.sh` y
-   `deploy/docker/build-image.sh`) y copiar `dist/<commit>`.
-2. En apps01, cargar la imagen (`docker load`). Las migraciones de SQLite se
-   aplican al arrancar y no tienen vuelta atrás automática: copiar antes
-   `data/coordinator/` con el stack detenido.
-3. Cambiar `TRASGO_VERSION` en `.env` y ejecutar `docker compose up -d`;
-   revisar `docker compose logs coordinator`.
+1. Publicar la versión (`docs/releases.md`) y leer sus notas.
+2. En apps01, copiar `data/coordinator/` con el stack detenido: las
+   migraciones de SQLite se aplican al arrancar y no tienen vuelta atrás
+   automática.
+3. Cambiar `TRASGO_VERSION` en `.env`, ejecutar
+   `docker compose pull coordinator && docker compose up -d` y revisar
+   `docker compose logs coordinator` (la primera línea indica la versión).
 4. En el desktop, pausar el worker, instalar la versión, reiniciar
    `trasgo-worker` y reanudar.
 5. Si cambian los lockfiles o los modelos del runtime, reinstalar el runtime
    como en la instalación inicial, con el worker detenido.
 
-Vuelta atrás: volver a la `TRASGO_VERSION` anterior (la imagen sigue cargada)
-y `docker compose up -d`; en el desktop, apuntar `/opt/trasgo/current` a la
+Coordinador y worker se actualizan a la misma versión.
+
+Vuelta atrás: volver a la `TRASGO_VERSION` anterior (la imagen sigue en el
+host) y `docker compose up -d`; en el desktop, apuntar `/opt/trasgo/current` a la
 versión anterior. Si la versión nueva aplicó migraciones, restaurar también
 la copia de `data/coordinator/`.
 

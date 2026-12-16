@@ -16,6 +16,7 @@ import (
 
 	pb "github.com/whoAngeel/worker/gen/worker/v1"
 	"github.com/whoAngeel/worker/internal/availability"
+	"github.com/whoAngeel/worker/internal/buildinfo"
 	"github.com/whoAngeel/worker/internal/executor"
 	"github.com/whoAngeel/worker/internal/grpctls"
 	"github.com/whoAngeel/worker/internal/natsconn"
@@ -111,6 +112,10 @@ func registrationRequest(
 }
 
 func main() {
+	if buildinfo.PrintIfRequested(os.Stdout, "trasgo-worker", os.Args) {
+		return
+	}
+	log.Printf("trasgo-worker %s", buildinfo.Version())
 	settings, err := grpctls.LoadClientSettings(os.Getenv)
 	if err != nil {
 		log.Fatalf("gRPC setup failed: %v", err)

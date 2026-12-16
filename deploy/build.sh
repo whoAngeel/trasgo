@@ -8,6 +8,10 @@
 # id and VCS data that depends only on the commit. The tree must be clean so
 # the embedded VCS data and the sources match the commit.
 #
+# The version is the one the Go toolchain embeds: vX.Y.Z when the commit has
+# that tag, otherwise a pseudo-version. It is recorded in BUILDINFO and
+# reported by the binaries with --version.
+#
 # Environment:
 #   GOARCH                  target architecture (default amd64)
 #   TRASGO_BUILD_ALLOW_DIRTY=1  build a dirty tree (not reproducible; marked)
@@ -37,7 +41,9 @@ flags=(-trimpath -buildvcs=true -ldflags=-s\ -w\ -buildid=)
 go build "${flags[@]}" -o "$out/trasgo-coordinator" ./cmd/server
 go build "${flags[@]}" -o "$out/trasgo-worker" ./cmd/stream-client
 
+version=$(go version -m "$out/trasgo-coordinator" | awk '$1 == "mod" { print $3 }')
 {
+	echo "version=$version"
 	echo "commit=$commit"
 	echo "goos=linux goarch=$arch cgo=0"
 	echo "go=$(go env GOVERSION)"

@@ -39,7 +39,7 @@ services:
 
   coordinator:
     <<: *hardening
-    image: trasgo-coordinator:${TRASGO_VERSION:?set TRASGO_VERSION in .env}
+    image: ghcr.io/whoangeel/trasgo-coordinator:${TRASGO_VERSION:?set TRASGO_VERSION in .env}
     # Secrets and site settings: token, NATS password, S3, job types.
     env_file: [coordinator.env]
     # Container layout: fixed here, not in coordinator.env.
