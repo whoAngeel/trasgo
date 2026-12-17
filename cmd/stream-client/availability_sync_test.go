@@ -448,9 +448,14 @@ func stopSyncStream(
 	}
 }
 
+// syncWaitTimeout bounds every wait in these tests. Waits return as soon as
+// their condition holds, so the generous value only matters on slow, loaded
+// runners (CI with -race), where 3s was not enough.
+const syncWaitTimeout = 15 * time.Second
+
 func waitForSync(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(syncWaitTimeout)
 	for time.Now().Before(deadline) {
 		if cond() {
 			return
@@ -752,7 +757,7 @@ func TestPauseDuringRunningJobThenResume(t *testing.T) {
 
 	select {
 	case <-started:
-	case <-time.After(3 * time.Second):
+	case <-time.After(syncWaitTimeout):
 		t.Fatal("job1 did not start")
 	}
 
@@ -993,7 +998,7 @@ func TestBusyWorkerReportsAppliedPausedInHeartbeatAndREST(t *testing.T) {
 
 	select {
 	case <-started:
-	case <-time.After(3 * time.Second):
+	case <-time.After(syncWaitTimeout):
 		t.Fatal("job did not start")
 	}
 
