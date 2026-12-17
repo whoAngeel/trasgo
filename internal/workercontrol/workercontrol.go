@@ -54,3 +54,11 @@ type Repository interface {
 	Get(ctx context.Context, workerID string) (Desired, error)
 	Set(ctx context.Context, workerID string, mode Mode, at time.Time) (Desired, bool, error)
 }
+
+// ListingRepository extends Repository with a read-only enumeration of every
+// persisted desired availability row. Monitor snapshots use it to represent
+// workers whose in-memory state is absent after a coordinator restart.
+type ListingRepository interface {
+	Repository
+	List(ctx context.Context) ([]Desired, error)
+}

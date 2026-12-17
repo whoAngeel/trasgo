@@ -88,6 +88,10 @@ func (a *API) getJob(c *gin.Context) {
 		return
 	}
 
+	if isReadOnlyRequest(c) {
+		c.JSON(http.StatusOK, toMonitorJobResponse(j))
+		return
+	}
 	c.JSON(http.StatusOK, toJobResponse(j))
 }
 func (a *API) listJobs(c *gin.Context) {
@@ -114,6 +118,15 @@ func (a *API) listJobs(c *gin.Context) {
 			}
 		}
 		linkedJobs = filtered
+	}
+
+	if isReadOnlyRequest(c) {
+		response := make([]MonitorJobResponse, 0, len(linkedJobs))
+		for _, j := range linkedJobs {
+			response = append(response, toMonitorJobResponse(j))
+		}
+		c.JSON(http.StatusOK, response)
+		return
 	}
 
 	response := make([]JobResponse, 0, len(linkedJobs))

@@ -67,6 +67,9 @@ con tag `integration`, `nats_live` y `objectstore_live`, las pruebas
    - crea el GitHub Release con `trasgo-coordinator`, `trasgo-worker`,
      `BUILDINFO`, `SHA256SUMS` y `trasgo-coordinator-image.tar.gz`, y anota en
      las notas el digest de la imagen.
+   - incluye `trasgo-dashboard.tar.gz` y `trasgo-dashboard.sha256` para el
+     servicio de monitoreo. Verificar el checksum antes de descomprimirlo e
+     instalarlo según [el despliegue del dashboard](monitoring-dashboard-deployment.md).
 
 Un tag publicado no se mueve ni se reutiliza: una corrección es una versión
 nueva.

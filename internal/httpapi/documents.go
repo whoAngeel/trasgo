@@ -92,6 +92,10 @@ func (a *API) getDocument(c *gin.Context) {
 		writeDocumentError(c, doc, err)
 		return
 	}
+	if isReadOnlyRequest(c) {
+		c.JSON(http.StatusOK, toMonitorDocumentResponse(doc))
+		return
+	}
 	c.JSON(http.StatusOK, toDocumentResponse(doc))
 }
 
@@ -162,5 +166,27 @@ func toDocumentResponse(d document.Document) DocumentResponse {
 		ID: d.ID, OriginalName: d.OriginalName, ContentType: d.ContentType,
 		SizeBytes: d.Size, SHA256: d.SHA256, Width: d.Width, Height: d.Height,
 		State: string(d.State), Error: d.Error, CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt,
+	}
+}
+
+// MonitorDocumentResponse is the safe read-only projection of document
+// metadata. It omits the original filename, digest and error text; the
+// document content and storage key were never exposed.
+type MonitorDocumentResponse struct {
+	ID          string    `json:"id"`
+	ContentType string    `json:"content_type"`
+	SizeBytes   int64     `json:"size_bytes"`
+	Width       int       `json:"width"`
+	Height      int       `json:"height"`
+	State       string    `json:"state"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+func toMonitorDocumentResponse(d document.Document) MonitorDocumentResponse {
+	return MonitorDocumentResponse{
+		ID: d.ID, ContentType: d.ContentType, SizeBytes: d.Size,
+		Width: d.Width, Height: d.Height, State: string(d.State),
+		CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt,
 	}
 }

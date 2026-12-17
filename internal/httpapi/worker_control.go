@@ -99,6 +99,9 @@ func (a *API) putWorkerAvailability(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
 		return
 	}
+	if changed && a.monitorEvents != nil {
+		a.monitorEvents.PublishAvailability(desired)
+	}
 	c.JSON(http.StatusOK, setWorkerAvailabilityResponse{
 		WorkerAvailabilityResponse: toWorkerAvailabilityResponse(desired),
 		Changed:                    changed,

@@ -8,7 +8,7 @@ propietario. No contienen certificados ni secretos reales.
 
 | Máquina | Componentes | Notas |
 | --- | --- | --- |
-| apps01 | Coordinador, SQLite, NATS (JetStream) | Stack de Docker Compose en `~/stacks/trasgo`. Funciona con el desktop apagado. Reutiliza el RustFS existente y el Caddy existente. |
+| apps01 | Coordinador, SQLite, NATS (JetStream), dashboard operativo | Stack de Docker Compose en `~/stacks/trasgo` y servicio systemd independiente `trasgo-dashboard` en loopback (ver `docs/monitoring-dashboard-deployment.md`). Funciona con el desktop apagado. Reutiliza el RustFS existente y el Caddy existente. |
 | Desktop (Omarchy) | Worker `desktop-01` y runtimes Python | Servicio systemd con un usuario sin privilegios y acceso a la GPU. |
 | VM de desarrollo | Compilación y pruebas | Genera binarios, la imagen del coordinador, certificados de prueba y validaciones. |
 
@@ -20,6 +20,7 @@ propietario. No contienen certificados ni secretos reales.
 | Desktop | apps01 | `4222` | NATS con TLS y usuario/contraseña | Solo Tailscale |
 | Clientes de la API | Caddy en apps01 | `443` | HTTPS (`trasgo.home.whoangel.work`) y token Bearer | LAN y tailnet |
 | Caddy | Coordinador | `3051` | HTTP dentro de la red Docker `proxy` | Solo Docker |
+| Operador | apps01 (dashboard) | `8080` | HTTP a través de un túnel SSH con reenvío local | Loopback del operador hacia loopback de apps01 |
 | Desktop | RustFS | `443` | HTTPS (URLs prefirmadas) | LAN |
 | apps01 | RustFS | `443` | HTTPS (S3) | LAN |
 
@@ -41,6 +42,9 @@ Reglas:
   el token puede crear jobs.
 - La monitorización de NATS (`8222`) queda en loopback dentro de su
   contenedor y solo la usa el healthcheck.
+- El dashboard operativo escucha solo en `127.0.0.1:8080` de apps01 y se abre
+  mediante un túnel SSH (`ssh -N -L 127.0.0.1:8080:127.0.0.1:8080 ...`). No se
+  publica en Caddy, en la LAN ni en Tailscale.
 - Recomendado: una ACL de Tailscale que limite `apps01:50051,4222` al
   desktop. El tailnet incluye dispositivos de otras cuentas; mTLS y la
   contraseña de NATS ya protegen esos puertos, la ACL añade una barrera.
@@ -59,7 +63,11 @@ Reglas:
 | `deploy/compose/docker-wait-tailscale.conf` | Drop-in de `docker.service`: espera la IP de Tailscale al arrancar. |
 | `deploy/env/coordinator.env.example` | Plantilla de `~/stacks/trasgo/coordinator.env` (secretos y S3). |
 | `deploy/env/worker.env.example` | Plantilla de `/etc/trasgo/worker.env`. |
+| `deploy/env/dashboard.env.example` | Plantilla de `/etc/trasgo/dashboard.env` (dashboard de solo lectura). |
 | `deploy/systemd/trasgo-worker.service` | Worker en el desktop. |
+| `deploy/systemd/trasgo-dashboard.service` | Dashboard operativo en apps01, solo en loopback. |
+| `deploy/dashboard/build.sh` | Compila el frontend Svelte y el binario `trasgo-dashboard`. |
+| `docs/monitoring-dashboard-deployment.md` | Despliegue, credenciales, build del frontend y túnel SSH del dashboard. |
 | `deploy/nats/nats-server.conf` | Configuración de NATS para el contenedor (ver `docs/nats-security.md`). |
 | `deploy/nats/nats-secrets.conf.example` | Plantilla de las contraseñas de NATS. |
 | `deploy/pki/gen-certs.sh` | Generación de las CA y certificados. |
@@ -196,6 +204,7 @@ el archivo y reiniciar el contenedor o servicio que lo usa. Detalle de mTLS en
 | Secreto | Generación | Dónde vive |
 | --- | --- | --- |
 | Token REST | `openssl rand -hex 32` | `COORDINATOR_API_TOKEN` en `coordinator.env`. |
+| Token REST de solo lectura | `openssl rand -hex 32` | `COORDINATOR_API_READ_TOKEN` en `coordinator.env` y `DASHBOARD_COORDINATOR_TOKEN` en `/etc/trasgo/dashboard.env`; distinto del token REST. |
 | Contraseña NATS `coordinator` | `openssl rand -hex 32` | `nats-secrets.conf` y `COORDINATOR_NATS_PASSWORD` en `coordinator.env`. |
 | Contraseña NATS `worker` | `openssl rand -hex 32` | `nats-secrets.conf` y `WORKER_NATS_PASSWORD` en `worker.env`. |
 | Credenciales S3 | RustFS | `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` en `coordinator.env`. El worker no las recibe. |
@@ -285,6 +294,16 @@ unless-stopped`).
 
 Los permisos de los usuarios `coordinator` y `worker` de NATS no cambian
 respecto a la configuración de referencia. No hay usuario administrador.
+
+## Dashboard operativo
+
+El dashboard es un servicio independiente en apps01 con usuario de sistema
+`trasgo-dashboard`, binario y frontend en `/opt/trasgo/dashboard/current` y
+entorno en `/etc/trasgo/dashboard.env` (`0600`). Usa el token de solo lectura
+del coordinador y escucha únicamente en `127.0.0.1:8080`; el operador accede
+mediante un túnel SSH. La construcción del frontend, la instalación de la
+unidad `deploy/systemd/trasgo-dashboard.service`, la rotación de la credencial
+y el túnel están en `docs/monitoring-dashboard-deployment.md`.
 
 ## Worker en el desktop
 

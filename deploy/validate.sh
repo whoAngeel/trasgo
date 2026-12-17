@@ -65,7 +65,7 @@ nats_bin() {
 }
 
 # ------------------------------------------------------------- scripts
-for script in deploy/build.sh deploy/validate.sh deploy/pki/gen-certs.sh deploy/docker/build-image.sh deploy/update-worker.sh deploy/update-coordinator.sh; do
+for script in deploy/build.sh deploy/validate.sh deploy/pki/gen-certs.sh deploy/docker/build-image.sh deploy/update-worker.sh deploy/update-coordinator.sh deploy/dashboard/build.sh; do
 	if bash -n "$ROOT/$script"; then pass "syntax $script"; else fail "syntax $script"; fi
 done
 
@@ -92,7 +92,7 @@ if [[ -z "$bad" ]]; then pass "variables deploy/compose/compose.yaml"; else fail
 if command -v systemd-analyze >/dev/null; then
 	# The binaries are not installed here: ignore only those messages.
 	out=$(cd "$ROOT/deploy/systemd" && systemd-analyze verify --man=no ./*.service 2>&1 |
-		grep -vE 'Command /opt/trasgo/current/bin/trasgo-worker is not executable' ||
+		grep -vE 'Command /opt/trasgo/(current/bin/trasgo-worker|dashboard/current/bin/trasgo-dashboard) is not executable' ||
 		true)
 	if [[ -z "$out" ]]; then pass "systemd units"; else fail "systemd units: $out"; fi
 else
