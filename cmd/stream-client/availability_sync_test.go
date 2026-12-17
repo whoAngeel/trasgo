@@ -33,8 +33,16 @@ import (
 )
 
 const (
-	syncTestWorkerID        = "desktop-01"
-	syncTestHeartbeatPeriod = 20 * time.Millisecond
+	syncTestWorkerID = "desktop-01"
+	// The stream watchdog drops the connection after 3 heartbeat periods
+	// without an ack. A period of 20ms made that a 60ms deadline, which a
+	// loaded CI runner misses: the stream is cancelled before an acquired job
+	// starts. Keep the period well above scheduling jitter.
+	syncTestHeartbeatPeriod = 500 * time.Millisecond
+	// syncTestSettle is how long a test waits to observe that nothing
+	// happens. It is independent of the heartbeat period and must stay below
+	// the watchdog deadline of tests that hold acks back.
+	syncTestSettle = 60 * time.Millisecond
 )
 
 type syncCoordinator struct {
@@ -512,7 +520,7 @@ func TestPersistedPausedStartsPausedWithoutConsumption(t *testing.T) {
 		return ok && w.AppliedMode == "paused" && w.AppliedRevision == 1
 	})
 
-	time.Sleep(3 * syncTestHeartbeatPeriod)
+	time.Sleep(syncTestSettle)
 	if got := broker.fetches.Load(); got != 0 {
 		t.Fatalf("Fetch calls = %d, want 0", got)
 	}
@@ -567,7 +575,7 @@ func TestNoConsumptionBeforeInitialSyncCompletes(t *testing.T) {
 		return ok && w.AppliedMode == "paused" && w.AppliedRevision == 0
 	})
 
-	time.Sleep(3 * syncTestHeartbeatPeriod)
+	time.Sleep(syncTestSettle)
 	if got := broker.fetches.Load(); got != 0 {
 		t.Fatalf("Fetch calls before initial sync = %d, want 0", got)
 	}
@@ -630,7 +638,7 @@ func TestNotSetAppliesStartMode(t *testing.T) {
 					return broker.fetches.Load() > 0
 				})
 			} else {
-				time.Sleep(3 * syncTestHeartbeatPeriod)
+				time.Sleep(syncTestSettle)
 				select {
 				case err := <-done:
 					t.Fatalf("runStream returned early: %v", err)
@@ -782,7 +790,7 @@ func TestPauseDuringRunningJobThenResume(t *testing.T) {
 		return err == nil && j.State == job.StateCompleted
 	})
 
-	time.Sleep(3 * syncTestHeartbeatPeriod)
+	time.Sleep(syncTestSettle)
 	if got := broker.fetches.Load(); got != 1 {
 		t.Fatalf("Fetch calls after pause = %d, want 1", got)
 	}
@@ -896,7 +904,7 @@ func TestReconnectAppliesChangedModeBeforeConsuming(t *testing.T) {
 		t.Fatalf("Applied() after reconnect = (%s, %d), want (paused, 2)", mode, revision)
 	}
 
-	time.Sleep(3 * syncTestHeartbeatPeriod)
+	time.Sleep(syncTestSettle)
 	if got := broker.fetches.Load(); got != fetchesBeforeReconnect {
 		t.Fatalf("Fetch calls after reconnect = %d, want %d", got, fetchesBeforeReconnect)
 	}
@@ -947,7 +955,7 @@ func TestCoordinatorRestartKeepsDesiredModeInSQLite(t *testing.T) {
 	if got := ctrl.Mode(); got != availability.Paused {
 		t.Fatalf("Mode() = %s, want paused", got)
 	}
-	time.Sleep(3 * syncTestHeartbeatPeriod)
+	time.Sleep(syncTestSettle)
 	if got := broker.fetches.Load(); got != 0 {
 		t.Fatalf("Fetch calls = %d, want 0", got)
 	}
