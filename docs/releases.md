@@ -31,7 +31,7 @@ Los dos binarios escriben esa misma línea en el log al arrancar.
 
 ## CI (`.github/workflows/ci.yml`)
 
-Se ejecuta en cada push a cualquier rama, en pull requests y a mano. Las
+Se ejecuta en los pull requests hacia `main`, en cada push a `main` y a mano (una rama sin pull request no ejecuta CI). Las
 versiones de las herramientas están fijadas en `.github/actions/` y coinciden
 con `BUILDINFO`: Go 1.27.4, `protoc` 3.21.12, `protoc-gen-go` v1.36.12,
 `protoc-gen-go-grpc` v1.6.2 y `nats-server` v2.15.3 (con su SHA-256). Las
