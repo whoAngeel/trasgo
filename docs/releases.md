@@ -58,7 +58,9 @@ con tag `integration`, `nats_live` y `objectstore_live`, las pruebas
    ```
 
 3. El workflow `Release`:
-   - ejecuta el CI completo;
+   - exige que el commit del tag tenga un run de CI en verde (no vuelve a
+     ejecutar la suite: si el CI de `main` aún no terminó, falla y hay que
+     esperar y volver a subir el tag);
    - rechaza un tag que no sea `vX.Y.Z` o que no apunte a un commit de `main`;
    - compila con `deploy/build.sh` y comprueba que la versión de los binarios
      es el tag;
