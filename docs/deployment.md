@@ -404,11 +404,11 @@ por reentrega o por el reaper al vencer el lease. Para no perder trabajo:
 2. En apps01, copiar `data/coordinator/` con el stack detenido: las
    migraciones de SQLite se aplican al arrancar y no tienen vuelta atrás
    automática.
-3. Cambiar `TRASGO_VERSION` en `.env`, ejecutar
-   `docker compose pull coordinator && docker compose up -d` y revisar
-   `docker compose logs coordinator` (la primera línea indica la versión).
-4. En el desktop, pausar el worker, instalar la versión, reiniciar
-   `trasgo-worker` y reanudar.
+3. Ejecutar `deploy/update-coordinator.sh vX.Y.Z` (hace el cambio de
+   `TRASGO_VERSION`, el `pull` y el `up -d`, y comprueba versión y `/health`;
+   con `--backup-data` cubre el paso 2).
+4. En el desktop, esperar a que el worker esté libre (o pausarlo) y ejecutar
+   `deploy/update-worker.sh vX.Y.Z`. Detalle en `docs/releases.md`.
 5. Si cambian los lockfiles o los modelos del runtime, reinstalar el runtime
    como en la instalación inicial, con el worker detenido.
 

@@ -79,13 +79,35 @@ secretos.
 
 ## Despliegue de una versión
 
-Ver `docs/deployment.md`, sección *Actualización*:
-
-- apps01: `TRASGO_VERSION=vX.Y.Z` en `~/stacks/trasgo/.env` y
-  `docker compose pull coordinator && docker compose up -d`.
-- Desktop: descargar `trasgo-worker` del GitHub Release, verificar
-  `SHA256SUMS`, instalarlo en `/opt/trasgo/releases/vX.Y.Z/` y reiniciar
-  `trasgo-worker` con la pausa previa.
-
 El despliegue es manual y por descarga: ningún workflow accede a apps01 ni al
-tailnet.
+tailnet. Dos scripts hacen los pasos y verifican el resultado; los dos aceptan
+`--dry-run` para ver el plan sin cambiar nada.
+
+```sh
+# apps01 (coordinador)
+deploy/update-coordinator.sh vX.Y.Z --dry-run
+deploy/update-coordinator.sh vX.Y.Z [--backup-data]
+
+# desktop (worker; el token solo para comprobar que está libre)
+read -rs "T?Token: "; export TRASGO_API_TOKEN=$T; unset T   # zsh
+deploy/update-worker.sh vX.Y.Z --dry-run
+deploy/update-worker.sh vX.Y.Z
+```
+
+- `update-coordinator.sh`: baja la imagen de GHCR, compara el `compose.yaml`
+  del tag con el del stack y pregunta antes de aplicarlo, guarda
+  `compose.yaml.bak-<anterior>` y `.env.bak-<anterior>`, cambia
+  `TRASGO_VERSION`, ejecuta `docker compose up -d` y espera a que el log
+  indique la versión y `/health` responda 200. `--backup-data` detiene el
+  stack y copia `data/` antes (las migraciones de SQLite no se deshacen).
+- `update-worker.sh`: baja `trasgo-worker` del Release, verifica `SHA256SUMS` y
+  la versión embebida, comprueba por REST que el worker esté `idle` o
+  `paused` (solo lee: nunca lo pausa ni lo reanuda), instala en
+  `/opt/trasgo/releases/vX.Y.Z/`, cambia `current`, reinicia el servicio y
+  espera a que informe la versión y se registre.
+- apps01 no tiene checkout del repositorio: bajar el script del tag que se va
+  a instalar (`curl -fsSLO https://raw.githubusercontent.com/whoAngeel/trasgo/vX.Y.Z/deploy/update-coordinator.sh`,
+  revisarlo y `chmod +x`). Los scripts existen desde la versión que los
+  incluye: la primera actualización con ellos es a esa versión.
+- Vuelta atrás: ejecutar el mismo script con la versión anterior. Si la
+  versión nueva aplicó migraciones, restaurar antes la copia de `data/`.
