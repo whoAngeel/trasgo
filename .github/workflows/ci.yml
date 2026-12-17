@@ -1,10 +1,13 @@
 name: CI
 
 on:
-  # Every branch: changes reach main by fast-forward, without pull requests.
+  # Changes reach main through pull requests: the checks run on the pull
+  # request (the gate before merging) and again on main after the merge.
+  # Plain branches do not run CI until a pull request is opened.
   push:
-    branches: ["**"]
+    branches: [main]
   pull_request:
+    branches: [main]
   workflow_dispatch:
   # The release workflow runs the same checks before publishing.
   workflow_call:
