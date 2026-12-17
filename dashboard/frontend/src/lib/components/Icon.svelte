@@ -7,8 +7,18 @@
     | 'arrow-right'
     | 'overview'
     | 'workers'
-    | 'jobs';
+    | 'jobs'
+    | 'dependencies'
+    | 'coordinator'
+    | 'menu'
+    | 'close'
+    | 'check-circle'
+    | 'dot-circle'
+    | 'diamond-alert'
+    | 'diamond'
+    | 'ring';
   export let size = 16;
+  export let strokeWidth = 1.2;
 </script>
 
 <svg
@@ -18,7 +28,7 @@
   viewBox="0 0 16 16"
   fill="none"
   stroke="currentColor"
-  stroke-width="1.5"
+  stroke-width={strokeWidth}
   stroke-linecap="round"
   stroke-linejoin="round"
   aria-hidden="true"
@@ -50,5 +60,30 @@
   {:else if name === 'jobs'}
     <path d="M5.5 4h8M5.5 8h8M5.5 12h8" />
     <path d="M2.4 4h.01M2.4 8h.01M2.4 12h.01" />
+  {:else if name === 'dependencies'}
+    <path d="M8 2 14 5 8 8 2 5 8 2Z" />
+    <path d="m2 8 6 3 6-3" />
+    <path d="m2 11 6 3 6-3" />
+  {:else if name === 'coordinator'}
+    <path d="M2 8h2.2l1.4-4.2L8 12.2 9.4 8H14" />
+  {:else if name === 'menu'}
+    <path d="M2.5 4h11M2.5 8h11M2.5 12h11" />
+  {:else if name === 'close'}
+    <path d="m3.5 3.5 9 9M12.5 3.5l-9 9" />
+  {:else if name === 'check-circle'}
+    <circle cx="8" cy="8" r="5.8" />
+    <path d="m5.4 8.2 1.8 1.8 3.5-3.8" />
+  {:else if name === 'dot-circle'}
+    <circle cx="8" cy="8" r="5.6" />
+    <circle cx="8" cy="8" r="2.2" fill="currentColor" stroke="none" />
+  {:else if name === 'diamond-alert'}
+    <path d="M8 1.8 14.2 8 8 14.2 1.8 8 8 1.8Z" />
+    <path d="M8 5.2v3.4" />
+    <circle cx="8" cy="10.8" r=".6" fill="currentColor" stroke="none" />
+  {:else if name === 'diamond'}
+    <path d="M8 2.2 13.8 8 8 13.8 2.2 8 8 2.2Z" />
+    <circle cx="8" cy="8" r="1.4" fill="currentColor" stroke="none" />
+  {:else if name === 'ring'}
+    <circle cx="8" cy="8" r="5.2" />
   {/if}
 </svg>

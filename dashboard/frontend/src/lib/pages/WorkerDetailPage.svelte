@@ -36,16 +36,16 @@
 
 <div class="page">
   <div class="page-heading">
-    <div>
+    <div class="heading-main">
       <Link href="/workers" variant="back"><Icon name="arrow-left" /> Back to workers</Link>
       <h1 class="mono detail-id">{routeId || 'Worker'}</h1>
       {#if worker}
-        <p class="page-lede">
+        <p class="detail-sub">
           {primaryText(worker.hostname) ?? 'Hostname unavailable'} · {primaryText(worker.gpu_model) ?? 'GPU unavailable'}
         </p>
       {/if}
     </div>
-    <div class="heading-meta">
+    <div class="page-meta">
       <StaleTag />
       {#if stateMeta}
         <StatusBadge
@@ -83,22 +83,19 @@
     {#if stateMeta && stateMeta.key === 'unavailable'}
       <div class="callout callout-warn">
         <span class="callout-mark" aria-hidden="true"><Icon name="alert" /></span>
-        <p>
-          Effective state is unavailable. In-memory worker state can disappear after a coordinator
-          restart; it remains unavailable until the worker reports again.
-        </p>
+        <p>Effective state unavailable</p>
       </div>
     {/if}
 
     {#if workerIsStale(worker)}
       <div class="callout callout-warn">
         <span class="callout-mark" aria-hidden="true"><Icon name="alert" /></span>
-        <p>Worker telemetry is marked stale by the coordinator. Values may be outdated.</p>
+        <p>Stale telemetry</p>
       </div>
     {/if}
 
     <div class="detail-grid">
-      <section class="panel detail-panel" aria-labelledby="effective-title">
+      <section class="card detail-panel" aria-labelledby="effective-title">
         <div class="panel-header">
           <h2 id="effective-title" class="panel-title">Effective state</h2>
           <StatusBadge
@@ -126,17 +123,14 @@
             <dd><Timestamp value={worker.registered_at} mode="both" /></dd>
           </div>
         </dl>
-        <p class="panel-footnote">
-          Effective state is derived by the coordinator from worker reports and heartbeat freshness.
-        </p>
       </section>
 
-      <section class="panel detail-panel" aria-labelledby="availability-title">
+      <section class="card detail-panel" aria-labelledby="availability-title">
         <div class="panel-header">
           <h2 id="availability-title" class="panel-title">Applied availability</h2>
           {#if av?.mode}
             <span class="flag" class:flag-warn={!av.current}>
-              {av.current ? 'Current report' : 'Not current'}
+              {av.current ? 'Current' : 'Not current'}
             </span>
           {/if}
         </div>
@@ -173,27 +167,22 @@
             </dd>
           </div>
         </dl>
-        <p class="panel-footnote">
-          Applied availability is the mode the worker last reported. It is distinct from the worker's
-          effective state.
-        </p>
 
         {#if policyEvent}
           <div class="policy-event">
-            <p class="field-label">Latest observed availability policy event</p>
+            <p class="field-label">Latest policy event</p>
             <p class="policy-event-main">
               Desired mode <span>{availabilityModeLabel(policyEvent.desired_mode)}</span>
               · revision <span class="mono">{policyEvent.revision}</span>
             </p>
             <p class="mini-note">
-              Updated <Timestamp value={policyEvent.updated_at} mode="both" />. Desired availability is
-              separate from applied availability and takes effect when the worker reports it.
+              Updated <Timestamp value={policyEvent.updated_at} mode="both" />
             </p>
           </div>
         {/if}
       </section>
 
-      <section class="panel detail-panel detail-wide" aria-labelledby="hardware-title">
+      <section class="card detail-panel detail-wide" aria-labelledby="hardware-title">
         <div class="panel-header">
           <h2 id="hardware-title" class="panel-title">Hardware and capabilities</h2>
         </div>

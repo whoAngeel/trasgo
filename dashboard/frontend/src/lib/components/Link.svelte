@@ -2,8 +2,14 @@
   import { navigate } from '../router';
 
   export let href: string;
-  export let variant: 'nav' | 'brand' | 'inline' | 'back' | 'row' | 'plain' =
-    'inline';
+  export let variant:
+    | 'nav'
+    | 'brand'
+    | 'inline'
+    | 'back'
+    | 'row'
+    | 'plain'
+    | 'menu-tile' = 'inline';
   export let ariaLabel: string | undefined = undefined;
   export let current: 'page' | undefined = undefined;
   export let extraClass = '';

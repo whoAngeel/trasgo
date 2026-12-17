@@ -30,16 +30,16 @@
 
 <div class="page">
   <div class="page-heading">
-    <div>
+    <div class="heading-main">
       <Link href={backHref} variant="back"><Icon name="arrow-left" /> Back to jobs</Link>
       <h1 class="mono detail-id">{routeId || 'Job'}</h1>
       {#if job}
-        <p class="page-lede">
+        <p class="detail-sub">
           {primaryText(job.type) ?? 'Unavailable type'} · {job.id}
         </p>
       {/if}
     </div>
-    <div class="heading-meta">
+    <div class="page-meta">
       <StaleTag />
       {#if stateMeta}
         <StatusBadge label={stateMeta.label} tone={stateMeta.tone} {stale} />
@@ -70,7 +70,7 @@
       </div>
     {/if}
 
-    <section class="panel progress-panel" aria-labelledby="progress-title">
+    <section class="card progress-panel" aria-labelledby="progress-title">
       <div class="panel-header">
         <h2 id="progress-title" class="panel-title">Progress and attempts</h2>
         <StatusBadge
@@ -110,7 +110,7 @@
     </section>
 
     <div class="detail-grid">
-      <section class="panel detail-panel" aria-labelledby="job-fields-title">
+      <section class="card detail-panel" aria-labelledby="job-fields-title">
         <div class="panel-header">
           <h2 id="job-fields-title" class="panel-title">Job fields</h2>
         </div>
@@ -152,7 +152,7 @@
         </dl>
       </section>
 
-      <section class="panel detail-panel" aria-labelledby="timestamps-title">
+      <section class="card detail-panel" aria-labelledby="timestamps-title">
         <div class="panel-header">
           <h2 id="timestamps-title" class="panel-title">Timestamps</h2>
         </div>
@@ -174,24 +174,17 @@
             <dd><Timestamp value={job.finished_at} mode="both" /></dd>
           </div>
         </dl>
-        <p class="panel-footnote">
-          Timestamps are displayed in your local timezone. Missing marks appear as unavailable.
-        </p>
       </section>
 
-      <section class="panel detail-panel detail-wide" aria-labelledby="last-error-title">
+      <section class="card detail-panel detail-wide" aria-labelledby="last-error-title">
         <div class="panel-header">
           <h2 id="last-error-title" class="panel-title">Last error</h2>
         </div>
         {#if lastError}
           <p class="error-message">{lastError}</p>
         {:else}
-          <p class="no-error">No error reported for this job.</p>
+          <p class="no-error">No error reported</p>
         {/if}
-        <p class="panel-footnote">
-          Only the coordinator's sanitized, length-limited error message is shown. Job inputs, results,
-          per-attempt history, and document contents are not exposed by this read-only dashboard.
-        </p>
       </section>
     </div>
   {/if}

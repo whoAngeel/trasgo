@@ -27,16 +27,11 @@
 
 <div class="page">
   <div class="page-heading">
-    <div>
-      <h1>Workers</h1>
-      <p class="page-lede">
-        Effective state, last contact, and applied availability for registered workers.
-      </p>
-    </div>
-    <div class="heading-meta">
+    <h1>Workers</h1>
+    <div class="page-meta">
       <StaleTag />
       {#if items}
-        <span class="as-of">
+        <span class="meta-text">
           {items.length} registered · loaded
           <Timestamp value={$workers.loadedAt} mode="relative" />
         </span>
@@ -76,10 +71,10 @@
         message="Workers appear here after they register with the coordinator. The list updates automatically when workers report."
       />
     {:else}
-      <section class="panel list-panel" aria-labelledby="workers-list-title" aria-busy={$workers.loading}>
+      <section class="card list-panel" aria-labelledby="workers-list-title" aria-busy={$workers.loading}>
         <div class="list-header">
-          <h2 id="workers-list-title" class="list-heading">Registered workers</h2>
-          <span class="list-count">{items.length} total</span>
+          <h2 id="workers-list-title" class="card-title">Registered workers</h2>
+          <span class="card-sub">{items.length} total</span>
         </div>
         <ul class="record-list">
           {#each items as worker (worker.id)}
