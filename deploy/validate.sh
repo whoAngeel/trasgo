@@ -65,7 +65,7 @@ nats_bin() {
 }
 
 # ------------------------------------------------------------- scripts
-for script in deploy/build.sh deploy/validate.sh deploy/pki/gen-certs.sh deploy/docker/build-image.sh deploy/update-worker.sh deploy/update-coordinator.sh; do
+for script in deploy/build.sh deploy/validate.sh deploy/pki/gen-certs.sh deploy/docker/build-image.sh deploy/update-worker.sh deploy/update-coordinator.sh deploy/check-worker-update.sh; do
 	if bash -n "$ROOT/$script"; then pass "syntax $script"; else fail "syntax $script"; fi
 done
 

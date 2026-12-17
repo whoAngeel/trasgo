@@ -113,3 +113,29 @@ deploy/update-worker.sh vX.Y.Z
   incluye: la primera actualización con ellos es a esa versión.
 - Vuelta atrás: ejecutar el mismo script con la versión anterior. Si la
   versión nueva aplicó migraciones, restaurar antes la copia de `data/`.
+
+## Aviso de versión nueva del worker
+
+`deploy/check-worker-update.sh` compara `trasgo-worker --version` con el último
+GitHub Release (un `GET` público, sin token) y solo informa: no descarga ni
+instala nada. Pensado para una barra de estado, que puede consultarlo con
+frecuencia porque la respuesta se guarda en caché (1 hora por defecto).
+
+```sh
+deploy/check-worker-update.sh            # una línea de texto
+deploy/check-worker-update.sh --json     # {"status","installed","latest","checked_at"}
+deploy/check-worker-update.sh --refresh  # ignora la caché
+```
+
+| `status` | Significado |
+| --- | --- |
+| `current` | Está en la última versión |
+| `update-available` | Hay un PARCHE nuevo (compatible) |
+| `minor-update` | Hay un MENOR o MAYOR nuevo: en `0.x` puede ser incompatible |
+| `ahead` | Está por delante del último release |
+| `unknown` | Binario de desarrollo, o no se pudo consultar GitHub |
+
+Limitación: compara con el último release, no con la versión que corre el
+coordinador. Hay que actualizar primero el coordinador (apps01) y después el
+worker, aunque el aviso aparezca antes. El script termina siempre con código 0:
+la respuesta está en `status`.
