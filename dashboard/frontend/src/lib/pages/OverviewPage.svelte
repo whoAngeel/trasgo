@@ -22,6 +22,7 @@
   import StatusBadge from '../components/StatusBadge.svelte';
   import StaleTag from '../components/StaleTag.svelte';
   import Timestamp from '../components/Timestamp.svelte';
+  import Icon from '../components/Icon.svelte';
 
   interface Issue {
     id: string;
@@ -174,8 +175,7 @@
 <div class="page">
   <div class="page-heading">
     <div>
-      <p class="eyebrow">System overview</p>
-      <h1>Operations overview</h1>
+      <h1>Overview</h1>
       <p class="page-lede">
         Coordinator, dependencies, workers, and jobs from the latest snapshot.
       </p>
@@ -210,19 +210,16 @@
   {:else}
     <section class="panel pulse-panel" aria-labelledby="pulse-title">
       <div class="pulse-lead">
-        <div class="pulse-kicker">
-          <span class="pulse-bars" aria-hidden="true">
-            <span></span><span></span><span></span><span></span>
-          </span>
-          <span>Coordinator pulse</span>
+        <div>
+          <p class="pulse-label">Coordinator</p>
+          <h2 id="pulse-title" class="pulse-heading">
+            <StatusBadge
+              label={coordinatorInfo.label}
+              tone={coordinatorInfo.tone}
+              {stale}
+            />
+          </h2>
         </div>
-        <h2 id="pulse-title" class="pulse-heading">
-          <StatusBadge
-            label={coordinatorInfo.label}
-            tone={coordinatorInfo.tone}
-            {stale}
-          />
-        </h2>
         <dl class="pulse-facts">
           <div>
             <dt>Version</dt>
@@ -251,7 +248,7 @@
                   ariaLabel={`${cell.label} workers: ${formatCount(cell.count)}`}
                 >
                   <span class="signal-cell-label">{cell.label}</span>
-                  <span class="signal-cell-count mono">{formatCount(cell.count)}</span>
+                  <span class="signal-cell-count">{formatCount(cell.count)}</span>
                 </Link>
               </li>
             {/each}
@@ -273,7 +270,7 @@
                   ariaLabel={`${cell.label} jobs: ${formatCount(cell.count)}`}
                 >
                   <span class="signal-cell-label">{cell.label}</span>
-                  <span class="signal-cell-count mono">{formatCount(cell.count)}</span>
+                  <span class="signal-cell-count">{formatCount(cell.count)}</span>
                 </Link>
               </li>
             {/each}
@@ -285,16 +282,13 @@
     <div class="overview-grid">
       <section class="panel issues-panel" aria-labelledby="issues-title">
         <div class="panel-header">
-          <div>
-            <p class="panel-kicker">Attention</p>
-            <h2 id="issues-title" class="panel-title">Active issues</h2>
-          </div>
-          <span class="panel-count mono">{issues.length}</span>
+          <h2 id="issues-title" class="panel-title">Active issues</h2>
+          <span class="panel-count">{issues.length}</span>
         </div>
 
         {#if issues.length === 0}
           <div class="all-clear">
-            <span class="all-clear-mark" aria-hidden="true">✓</span>
+            <span class="all-clear-mark" aria-hidden="true"><Icon name="check" /></span>
             <div>
               <p class="all-clear-title">No active issues detected</p>
               <p class="muted">
@@ -306,7 +300,7 @@
           <ul class="issues-list">
             {#each issues as issue (issue.id)}
               <li class="issue-row issue-{issue.tone}">
-                <span class="issue-mark" aria-hidden="true">!</span>
+                <span class="issue-mark" aria-hidden="true"><Icon name="alert" /></span>
                 <div class="issue-copy">
                   <p class="issue-title">{issue.title}</p>
                   <p class="issue-detail">{issue.detail}</p>
@@ -324,11 +318,7 @@
 
       <section class="panel health-panel" aria-labelledby="health-title">
         <div class="panel-header">
-          <div>
-            <p class="panel-kicker">Checks</p>
-            <h2 id="health-title" class="panel-title">Health</h2>
-          </div>
-          <StaleTag />
+          <h2 id="health-title" class="panel-title">Health</h2>
         </div>
 
         <div class="health-coordinator">

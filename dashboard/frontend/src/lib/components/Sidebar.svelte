@@ -2,6 +2,7 @@
   import { dashboardConfig } from '../config';
   import { health, overview } from '../monitor';
   import { location } from '../router';
+  import Icon from './Icon.svelte';
   import Link from './Link.svelte';
 
   $: routeName = $location.route.name;
@@ -15,17 +16,13 @@
 
 <aside class="sidebar">
   <Link href="/" variant="brand" ariaLabel="Trasgo Operations overview">
-    <span class="brand-mark" aria-hidden="true">
-      <span></span><span></span><span></span><span></span>
-    </span>
     <span class="brand-text">
       <span class="brand-name">Trasgo</span>
-      <span class="brand-subtitle">Operations console</span>
+      <span class="brand-subtitle">Operations</span>
     </span>
   </Link>
 
   <nav class="primary-nav" aria-label="Primary">
-    <p class="nav-label">Monitor</p>
     <ul class="nav-list">
       <li>
         <Link
@@ -33,7 +30,7 @@
           variant="nav"
           current={routeName === 'overview' ? 'page' : undefined}
         >
-          <span class="nav-glyph nav-glyph-overview" aria-hidden="true"></span>
+          <Icon name="overview" />
           <span>Overview</span>
         </Link>
       </li>
@@ -43,7 +40,7 @@
           variant="nav"
           current={workersActive ? 'page' : undefined}
         >
-          <span class="nav-glyph nav-glyph-workers" aria-hidden="true"></span>
+          <Icon name="workers" />
           <span>Workers</span>
         </Link>
       </li>
@@ -53,7 +50,7 @@
           variant="nav"
           current={jobsActive ? 'page' : undefined}
         >
-          <span class="nav-glyph nav-glyph-jobs" aria-hidden="true"></span>
+          <Icon name="jobs" />
           <span>Jobs</span>
         </Link>
       </li>
@@ -73,9 +70,9 @@
         {version ?? 'Unavailable'}
       </span>
     </div>
-    <div class="sidebar-readonly">
-      <span class="readonly-mark" aria-hidden="true"></span>
-      Read-only view
+    <div class="meta-row">
+      <span class="meta-key">Access</span>
+      <span class="meta-value">Read-only</span>
     </div>
   </div>
 </aside>

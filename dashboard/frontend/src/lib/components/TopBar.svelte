@@ -1,17 +1,7 @@
 <script lang="ts">
   import { connection, manualRefresh } from '../monitor';
-  import { location } from '../router';
   import Timestamp from './Timestamp.svelte';
 
-  $: routeName = $location.route.name;
-  $: section =
-    routeName === 'overview'
-      ? 'Overview'
-      : routeName === 'workers' || routeName === 'worker'
-        ? 'Workers'
-        : routeName === 'jobs' || routeName === 'job'
-          ? 'Jobs'
-          : 'Not found';
   $: phaseLabel =
     $connection.phase === 'live'
       ? 'Live'
@@ -23,15 +13,9 @@
 </script>
 
 <header class="topbar">
-  <div class="topbar-context">
-    <span class="topbar-kicker">Trasgo</span>
-    <span class="topbar-separator" aria-hidden="true">/</span>
-    <span class="topbar-section">{section}</span>
-  </div>
-
   <div class="topbar-actions">
     <span
-      class="connection-pill phase-{$connection.phase}"
+      class="connection-status phase-{$connection.phase}"
       class:is-syncing={$connection.syncing}
     >
       <span class="connection-dot" aria-hidden="true"></span>

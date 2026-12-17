@@ -10,5 +10,4 @@
     <div class="skeleton-line"></div>
     <div class="skeleton-line skeleton-short"></div>
   </div>
-  <p class="loading-caption" aria-hidden="true">Waiting for snapshot</p>
 </div>

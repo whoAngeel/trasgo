@@ -18,6 +18,7 @@
   import StatusBadge from '../components/StatusBadge.svelte';
   import StaleTag from '../components/StaleTag.svelte';
   import Timestamp from '../components/Timestamp.svelte';
+  import Icon from '../components/Icon.svelte';
 
   $: routeId = $location.route.id ?? '';
   $: detail = $workerDetail.id === routeId ? $workerDetail : null;
@@ -36,8 +37,7 @@
 <div class="page">
   <div class="page-heading">
     <div>
-      <Link href="/workers" variant="back">← Back to workers</Link>
-      <p class="eyebrow">Worker detail</p>
+      <Link href="/workers" variant="back"><Icon name="arrow-left" /> Back to workers</Link>
       <h1 class="mono detail-id">{routeId || 'Worker'}</h1>
       {#if worker}
         <p class="page-lede">
@@ -82,7 +82,7 @@
 
     {#if stateMeta && stateMeta.key === 'unavailable'}
       <div class="callout callout-warn">
-        <span class="callout-mark" aria-hidden="true">!</span>
+        <span class="callout-mark" aria-hidden="true"><Icon name="alert" /></span>
         <p>
           Effective state is unavailable. In-memory worker state can disappear after a coordinator
           restart; it remains unavailable until the worker reports again.
@@ -92,7 +92,7 @@
 
     {#if workerIsStale(worker)}
       <div class="callout callout-warn">
-        <span class="callout-mark" aria-hidden="true">!</span>
+        <span class="callout-mark" aria-hidden="true"><Icon name="alert" /></span>
         <p>Worker telemetry is marked stale by the coordinator. Values may be outdated.</p>
       </div>
     {/if}
@@ -100,10 +100,7 @@
     <div class="detail-grid">
       <section class="panel detail-panel" aria-labelledby="effective-title">
         <div class="panel-header">
-          <div>
-            <p class="panel-kicker">Runtime</p>
-            <h2 id="effective-title" class="panel-title">Effective state</h2>
-          </div>
+          <h2 id="effective-title" class="panel-title">Effective state</h2>
           <StatusBadge
             label={stateMeta!.label}
             tone={stateMeta!.tone}
@@ -136,10 +133,7 @@
 
       <section class="panel detail-panel" aria-labelledby="availability-title">
         <div class="panel-header">
-          <div>
-            <p class="panel-kicker">Control</p>
-            <h2 id="availability-title" class="panel-title">Applied availability</h2>
-          </div>
+          <h2 id="availability-title" class="panel-title">Applied availability</h2>
           {#if av?.mode}
             <span class="flag" class:flag-warn={!av.current}>
               {av.current ? 'Current report' : 'Not current'}
@@ -152,7 +146,7 @@
             <dt>Applied mode</dt>
             <dd>
               {#if av?.mode}
-                <span class="mono">{availabilityModeLabel(av.mode)}</span>
+                <span>{availabilityModeLabel(av.mode)}</span>
               {:else}
                 <span class="unavailable-text">Unavailable</span>
               {/if}
@@ -188,7 +182,7 @@
           <div class="policy-event">
             <p class="field-label">Latest observed availability policy event</p>
             <p class="policy-event-main">
-              Desired mode <span class="mono">{availabilityModeLabel(policyEvent.desired_mode)}</span>
+              Desired mode <span>{availabilityModeLabel(policyEvent.desired_mode)}</span>
               · revision <span class="mono">{policyEvent.revision}</span>
             </p>
             <p class="mini-note">
@@ -201,10 +195,7 @@
 
       <section class="panel detail-panel detail-wide" aria-labelledby="hardware-title">
         <div class="panel-header">
-          <div>
-            <p class="panel-kicker">Capacity</p>
-            <h2 id="hardware-title" class="panel-title">Hardware and capabilities</h2>
-          </div>
+          <h2 id="hardware-title" class="panel-title">Hardware and capabilities</h2>
         </div>
 
         <dl class="detail-list detail-list-columns">

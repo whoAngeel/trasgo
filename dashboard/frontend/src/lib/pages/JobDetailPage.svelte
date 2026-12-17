@@ -15,6 +15,7 @@
   import StaleTag from '../components/StaleTag.svelte';
   import Timestamp from '../components/Timestamp.svelte';
   import ProgressBar from '../components/ProgressBar.svelte';
+  import Icon from '../components/Icon.svelte';
 
   $: routeId = $location.route.id ?? '';
   $: detail = $jobDetail.id === routeId ? $jobDetail : null;
@@ -30,8 +31,7 @@
 <div class="page">
   <div class="page-heading">
     <div>
-      <Link href={backHref} variant="back">← Back to jobs</Link>
-      <p class="eyebrow">Job detail</p>
+      <Link href={backHref} variant="back"><Icon name="arrow-left" /> Back to jobs</Link>
       <h1 class="mono detail-id">{routeId || 'Job'}</h1>
       {#if job}
         <p class="page-lede">
@@ -72,10 +72,7 @@
 
     <section class="panel progress-panel" aria-labelledby="progress-title">
       <div class="panel-header">
-        <div>
-          <p class="panel-kicker">Diagnosis</p>
-          <h2 id="progress-title" class="panel-title">Progress and attempts</h2>
-        </div>
+        <h2 id="progress-title" class="panel-title">Progress and attempts</h2>
         <StatusBadge
           label={stateMeta!.label}
           tone={stateMeta!.tone}
@@ -83,7 +80,7 @@
         />
       </div>
       <div class="progress-hero">
-        <span class="progress-figure mono">{formatProgress(job.progress)}</span>
+        <span class="progress-figure">{formatProgress(job.progress)}</span>
         <div class="progress-hero-track">
           <ProgressBar value={job.progress} label={`Job ${job.id} progress`} />
         </div>
@@ -91,7 +88,7 @@
       <dl class="summary-stats">
         <div>
           <dt>Attempts</dt>
-          <dd class="mono">{formatCount(job.attempts)}</dd>
+          <dd>{formatCount(job.attempts)}</dd>
         </div>
         <div>
           <dt>Worker</dt>
@@ -115,10 +112,7 @@
     <div class="detail-grid">
       <section class="panel detail-panel" aria-labelledby="job-fields-title">
         <div class="panel-header">
-          <div>
-            <p class="panel-kicker">Record</p>
-            <h2 id="job-fields-title" class="panel-title">Job fields</h2>
-          </div>
+          <h2 id="job-fields-title" class="panel-title">Job fields</h2>
         </div>
         <dl class="detail-list">
           <div class="detail-row">
@@ -127,7 +121,7 @@
           </div>
           <div class="detail-row">
             <dt>Type</dt>
-            <dd class="mono">{primaryText(job.type) ?? 'Unavailable'}</dd>
+            <dd>{primaryText(job.type) ?? 'Unavailable'}</dd>
           </div>
           <div class="detail-row">
             <dt>State</dt>
@@ -153,17 +147,14 @@
           </div>
           <div class="detail-row">
             <dt>Attempts</dt>
-            <dd class="mono">{formatCount(job.attempts)}</dd>
+            <dd>{formatCount(job.attempts)}</dd>
           </div>
         </dl>
       </section>
 
       <section class="panel detail-panel" aria-labelledby="timestamps-title">
         <div class="panel-header">
-          <div>
-            <p class="panel-kicker">Timeline</p>
-            <h2 id="timestamps-title" class="panel-title">Timestamps</h2>
-          </div>
+          <h2 id="timestamps-title" class="panel-title">Timestamps</h2>
         </div>
         <dl class="detail-list">
           <div class="detail-row">
@@ -190,10 +181,7 @@
 
       <section class="panel detail-panel detail-wide" aria-labelledby="last-error-title">
         <div class="panel-header">
-          <div>
-            <p class="panel-kicker">Sanitized</p>
-            <h2 id="last-error-title" class="panel-title">Last error</h2>
-          </div>
+          <h2 id="last-error-title" class="panel-title">Last error</h2>
         </div>
         {#if lastError}
           <p class="error-message">{lastError}</p>
