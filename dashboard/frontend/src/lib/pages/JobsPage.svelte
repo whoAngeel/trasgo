@@ -25,6 +25,7 @@
   import StaleTag from '../components/StaleTag.svelte';
   import Timestamp from '../components/Timestamp.svelte';
   import ProgressBar from '../components/ProgressBar.svelte';
+  import Icon from '../components/Icon.svelte';
 
   let lastHref = '';
   let qInput = '';
@@ -140,17 +141,11 @@
 
 <div class="page">
   <div class="page-heading">
-    <div>
-      <p class="eyebrow">History</p>
-      <h1>Jobs</h1>
-      <p class="page-lede">
-        Search and filter jobs by identifier, state, and type using cursor pagination.
-      </p>
-    </div>
-    <div class="heading-meta">
+    <h1>Jobs</h1>
+    <div class="page-meta">
       <StaleTag />
       {#if items}
-        <span class="as-of">
+        <span class="meta-text">
           {jobCountLabel(items.length)} on this page · loaded
           <Timestamp value={$jobs.loadedAt} mode="relative" />
         </span>
@@ -158,17 +153,9 @@
     </div>
   </div>
 
-  <form class="panel filter-panel" aria-label="Filter jobs" onsubmit={applyFilters}>
+  <form class="card filter-panel" aria-label="Filter jobs" onsubmit={applyFilters}>
     <div class="filter-heading">
-      <div>
-        <p class="panel-kicker">Query</p>
-        <h2 class="panel-title">Find jobs</h2>
-      </div>
-      {#if hasFilters}
-        <span class="filter-summary">
-          Filters are stored in the URL and kept while opening a job detail.
-        </span>
-      {/if}
+      <h2 class="panel-title">Find jobs</h2>
     </div>
     <div class="filter-fields">
       <div class="field field-search">
@@ -231,7 +218,7 @@
   {#if error && !items}
     {#if errorStatus === 400 && hasPagination}
       <div class="error-panel" role="alert">
-        <span class="error-mark" aria-hidden="true">!</span>
+        <span class="error-mark" aria-hidden="true"><Icon name="alert" /></span>
         <div class="error-copy">
           <h2 class="panel-title">This cursor page is no longer valid</h2>
           <p>{error}</p>
@@ -269,7 +256,7 @@
 
     {#if pageNotice}
       <div class="page-notice" role="status" aria-live="polite">
-        <span class="notice-mark" aria-hidden="true">↻</span>
+        <span class="notice-mark" aria-hidden="true"><Icon name="refresh" /></span>
         <p>{pageNotice}</p>
         <button type="button" class="button button-secondary" onclick={reloadFirstPage}>
           Reload first page
@@ -285,12 +272,16 @@
           : 'Jobs appear here once they are created in the coordinator history. The list updates through the event stream.'}
       />
     {:else}
-      <section class="panel table-panel" aria-labelledby="jobs-table-title" aria-busy={loading}>
+      <section class="card table-panel" aria-labelledby="jobs-table-title" aria-busy={loading}>
         <div class="table-panel-header">
-          <h2 id="jobs-table-title" class="list-heading">Cursor page</h2>
-          {#if loading}
-            <span class="loading-inline">Updating rows…</span>
-          {/if}
+          <h2 id="jobs-table-title" class="card-title">Jobs</h2>
+          <span class="card-sub">
+            {#if loading}
+              <span class="loading-inline">Updating…</span>
+            {:else}
+              {jobCountLabel(items.length)}
+            {/if}
+          </span>
         </div>
 
         <div class="table-scroll">
@@ -300,20 +291,20 @@
             </caption>
             <thead>
               <tr>
-                <th scope="col">Job ID</th>
-                <th scope="col">Type</th>
-                <th scope="col">State</th>
-                <th scope="col">Progress</th>
-                <th scope="col">Attempts</th>
-                <th scope="col">Worker</th>
-                <th scope="col">Updated</th>
+                <th scope="col" data-label="Job ID">Job ID</th>
+                <th scope="col" data-label="Type">Type</th>
+                <th scope="col" data-label="State">State</th>
+                <th scope="col" data-label="Progress">Progress</th>
+                <th scope="col" data-label="Attempts">Attempts</th>
+                <th scope="col" data-label="Worker">Worker</th>
+                <th scope="col" data-label="Updated">Updated</th>
               </tr>
             </thead>
             <tbody>
               {#each items as job (job.id)}
                 {@const meta = jobStateMeta(job.state)}
                 <tr>
-                  <th scope="row" class="job-id-cell">
+                  <th scope="row" class="job-id-cell" data-label="Job ID">
                     <Link
                       href={jobDetailHref(job.id, query)}
                       variant="inline"
@@ -322,23 +313,23 @@
                       {job.id}
                     </Link>
                   </th>
-                  <td>
-                    <span class="mono">{primaryText(job.type) ?? 'Unavailable'}</span>
+                  <td data-label="Type">
+                    <span>{primaryText(job.type) ?? 'Unavailable'}</span>
                   </td>
-                  <td>
+                  <td data-label="State">
                     <StatusBadge label={meta.label} tone={meta.tone} {stale} />
                   </td>
-                  <td>
+                  <td data-label="Progress">
                     <div class="progress-cell">
                       <ProgressBar
                         value={job.progress}
                         label={`Job ${job.id} progress`}
                       />
-                      <span class="mono progress-value">{formatProgress(job.progress)}</span>
+                      <span class="progress-value">{formatProgress(job.progress)}</span>
                     </div>
                   </td>
-                  <td class="mono">{formatCount(job.attempts)}</td>
-                  <td>
+                  <td data-label="Attempts">{formatCount(job.attempts)}</td>
+                  <td data-label="Worker">
                     {#if primaryText(job.worker_id)}
                       <Link
                         href={workerDetailHref(job.worker_id!)}
@@ -351,7 +342,7 @@
                       <span class="unavailable-text">Not assigned</span>
                     {/if}
                   </td>
-                  <td class="time-cell">
+                  <td class="time-cell" data-label="Updated">
                     <Timestamp value={job.updated_at} mode="compact" />
                   </td>
                 </tr>
@@ -363,11 +354,6 @@
         <div class="list-footer">
           <p class="pagination-info">
             {jobCountLabel(items.length)} on this page.
-            {#if hasPagination}
-              Cursor pagination keeps row order stable between requests.
-            {:else}
-              Use next page to continue with the same filters.
-            {/if}
           </p>
           <div class="pagination-actions">
             {#if hasPagination}
@@ -378,15 +364,15 @@
             {#if $jobs.nextCursor && nextPageHref}
               {#if loading}
                 <span class="button button-secondary is-disabled" aria-disabled="true">
-                  Next page →
+                  Next page <Icon name="arrow-right" size={13} />
                 </span>
               {:else}
                 <Link href={nextPageHref} variant="inline" extraClass="button button-primary">
-                  Next page →
+                  Next page <Icon name="arrow-right" size={13} />
                 </Link>
               {/if}
             {:else}
-              <span class="pagination-end">No more results</span>
+              <span class="pagination-end">End</span>
             {/if}
           </div>
         </div>

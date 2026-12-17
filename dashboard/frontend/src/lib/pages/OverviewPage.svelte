@@ -22,12 +22,13 @@
   import StatusBadge from '../components/StatusBadge.svelte';
   import StaleTag from '../components/StaleTag.svelte';
   import Timestamp from '../components/Timestamp.svelte';
+  import Icon from '../components/Icon.svelte';
 
   interface Issue {
     id: string;
     tone: 'danger' | 'warn';
     title: string;
-    detail: string;
+    detail?: string;
     href?: string;
     linkLabel?: string;
   }
@@ -38,6 +39,15 @@
     count: number;
     tone: Tone;
     href: string;
+  }
+
+  interface BreakdownGroup {
+    key: string;
+    title: string;
+    href: string;
+    linkLabel: string;
+    cells: SignalCell[];
+    total: number;
   }
 
   $: data = $overview.data as OverviewSnapshot | null;
@@ -69,6 +79,42 @@
       ] satisfies SignalCell[])
     : [];
 
+  $: totalWorkers = workerCells.reduce((sum, cell) => sum + cell.count, 0);
+  $: totalJobs = jobCells.reduce((sum, cell) => sum + cell.count, 0);
+
+  $: workerFacts =
+    workerCells
+      .filter((cell) => cell.count > 0)
+      .map((cell) => `${formatCount(cell.count)} ${cell.label.toLowerCase()}`)
+      .join(' · ') || 'No workers registered';
+
+  $: jobFacts =
+    jobCells
+      .filter((cell) => cell.count > 0)
+      .map((cell) => `${formatCount(cell.count)} ${cell.label.toLowerCase()}`)
+      .join(' · ') || 'No jobs recorded';
+
+  $: breakdownGroups = data
+    ? ([
+        {
+          key: 'workers',
+          title: 'Worker states',
+          href: '/workers',
+          linkLabel: 'All workers',
+          cells: workerCells,
+          total: totalWorkers,
+        },
+        {
+          key: 'jobs',
+          title: 'Job states',
+          href: '/jobs',
+          linkLabel: 'All jobs',
+          cells: jobCells,
+          total: totalJobs,
+        },
+      ] satisfies BreakdownGroup[])
+    : [];
+
   function dependencyEntries(deps: DependenciesHealth | null | undefined) {
     if (!deps) return [];
     return [
@@ -83,14 +129,59 @@
   }
 
   $: dependencies = dependencyEntries(healthData?.dependencies ?? data?.dependencies);
+  $: healthyDependencies = dependencies.filter(
+    (entry) => dependencyStatusMeta(entry.dep.status).key === 'ok',
+  ).length;
+  $: unhealthyDependencies = dependencies.filter(
+    (entry) => dependencyStatusMeta(entry.dep.status).key !== 'ok',
+  );
+  let dependencyTone: Tone;
+  $: dependencyTone = unhealthyDependencies.some(
+    (entry) => dependencyStatusMeta(entry.dep.status).tone === 'danger',
+  )
+    ? 'danger'
+    : unhealthyDependencies.length > 0
+      ? 'warn'
+      : 'ok';
+  $: dependencyBase = unhealthyDependencies.length > 0
+    ? `${formatCount(unhealthyDependencies.length)} not healthy`
+    : 'All healthy';
+
   $: issues = buildIssues(
     data,
     healthData?.coordinator ?? data?.coordinator ?? null,
     healthData?.dependencies ?? data?.dependencies ?? null,
   );
+  $: overallTone = issues.some((issue) => issue.tone === 'danger')
+    ? 'danger'
+    : issues.length > 0
+      ? 'warn'
+      : totalWorkers === 0
+        ? 'neutral'
+        : 'ok';
+  $: overallLabel =
+    issues.length > 0
+      ? `${formatCount(issues.length)} active ${plural(issues.length, 'issue')}`
+      : totalWorkers === 0
+        ? 'No workers registered'
+        : 'All systems operational';
+  let overallIcon: 'check-circle' | 'alert' | 'diamond-alert' | 'ring';
+  $: overallIcon =
+    overallTone === 'ok'
+      ? 'check-circle'
+      : overallTone === 'neutral'
+        ? 'ring'
+        : overallTone === 'danger'
+          ? 'diamond-alert'
+          : 'alert';
 
   function plural(count: number, singular: string, pluralWord = `${singular}s`): string {
     return count === 1 ? singular : pluralWord;
+  }
+
+  function share(count: number, total: number): number {
+    if (total <= 0 || count <= 0) return 0;
+    return Math.min(100, (count / total) * 100);
   }
 
   function buildIssues(
@@ -106,8 +197,7 @@
       list.push({
         id: 'coordinator',
         tone: 'danger',
-        title: 'Coordinator is not responding',
-        detail: 'The latest health snapshot does not report the coordinator as available.',
+        title: 'Coordinator unavailable',
       });
     }
 
@@ -128,7 +218,7 @@
             id: `dependency-${entry.key}`,
             tone: meta.key === 'degraded' ? 'warn' : 'danger',
             title: `${entry.name} — ${meta.label}`,
-            detail,
+            detail: entry.dep.error,
           });
         }
       }
@@ -139,7 +229,6 @@
         id: 'workers-offline',
         tone: 'danger',
         title: `${formatCount(snapshot.workers.offline)} ${plural(snapshot.workers.offline, 'worker')} offline`,
-        detail: 'Effective state is offline for these workers in the current snapshot.',
         href: '/workers',
         linkLabel: 'Review workers',
       });
@@ -150,7 +239,6 @@
         id: 'workers-stale',
         tone: 'warn',
         title: `${formatCount(snapshot.workers.stale)} stale ${plural(snapshot.workers.stale, 'worker')}`,
-        detail: 'Worker telemetry is stale or unavailable until the worker reports again.',
         href: '/workers',
         linkLabel: 'Review workers',
       });
@@ -161,7 +249,6 @@
         id: 'jobs-failed',
         tone: 'danger',
         title: `${formatCount(snapshot.jobs.failed)} failed ${plural(snapshot.jobs.failed, 'job')}`,
-        detail: 'Failed jobs remain recorded in the job history.',
         href: buildUrl('/jobs', { state: 'failed' }),
         linkLabel: 'Review failed jobs',
       });
@@ -173,21 +260,9 @@
 
 <div class="page">
   <div class="page-heading">
-    <div>
-      <p class="eyebrow">System overview</p>
-      <h1>Operations overview</h1>
-      <p class="page-lede">
-        Coordinator, dependencies, workers, and jobs from the latest snapshot.
-      </p>
-    </div>
-    <div class="heading-meta">
+    <h1>Overview</h1>
+    <div class="page-meta">
       <StaleTag />
-      {#if data}
-        <span class="as-of">
-          Snapshot checked
-          <Timestamp value={data.checked_at} mode="both" />
-        </span>
-      {/if}
     </div>
   </div>
 
@@ -208,111 +283,106 @@
       <LoadingPanel label="Loading operational overview" />
     {/if}
   {:else}
-    <section class="panel pulse-panel" aria-labelledby="pulse-title">
-      <div class="pulse-lead">
-        <div class="pulse-kicker">
-          <span class="pulse-bars" aria-hidden="true">
-            <span></span><span></span><span></span><span></span>
+    <section class="status-banner status-{overallTone}" aria-live="polite">
+      <span class="status-banner-icon" aria-hidden="true">
+        <Icon name={overallIcon} size={18} strokeWidth={1.5} />
+      </span>
+      <span class="status-banner-title">{overallLabel}</span>
+      <span class="status-banner-time">
+        Snapshot checked
+        <Timestamp value={data.checked_at} mode="compact" />
+      </span>
+    </section>
+
+    <section class="kpi-grid" aria-label="System summary">
+      <article class="card kpi-card">
+        <div class="kpi-head">
+          <span class="kpi-label">Coordinator</span>
+          <span class="kpi-icon" aria-hidden="true">
+            <Icon name="coordinator" />
           </span>
-          <span>Coordinator pulse</span>
         </div>
-        <h2 id="pulse-title" class="pulse-heading">
+        <div class="kpi-value kpi-value-status">
           <StatusBadge
             label={coordinatorInfo.label}
             tone={coordinatorInfo.tone}
             {stale}
           />
-        </h2>
-        <dl class="pulse-facts">
-          <div>
-            <dt>Version</dt>
-            <dd class="mono">{version ?? 'Unavailable'}</dd>
-          </div>
-          <div>
-            <dt>Checked</dt>
-            <dd><Timestamp value={healthData?.checked_at ?? data.checked_at} mode="compact" /></dd>
-          </div>
-        </dl>
-      </div>
-
-      <div class="signal-groups">
-        <div class="signal-group">
-          <div class="signal-group-head">
-            <h3>Workers</h3>
-            <Link href="/workers" variant="inline">View workers</Link>
-          </div>
-          <ul class="signal-cells worker-cells">
-            {#each workerCells as cell (cell.key)}
-              <li>
-                <Link
-                  href={cell.href}
-                  variant="plain"
-                  extraClass="signal-cell tone-{cell.tone}"
-                  ariaLabel={`${cell.label} workers: ${formatCount(cell.count)}`}
-                >
-                  <span class="signal-cell-label">{cell.label}</span>
-                  <span class="signal-cell-count mono">{formatCount(cell.count)}</span>
-                </Link>
-              </li>
-            {/each}
-          </ul>
         </div>
+        <p class="kpi-base">{version ?? 'Version unavailable'}</p>
+      </article>
 
-        <div class="signal-group">
-          <div class="signal-group-head">
-            <h3>Jobs</h3>
-            <Link href="/jobs" variant="inline">View jobs</Link>
-          </div>
-          <ul class="signal-cells job-cells">
-            {#each jobCells as cell (cell.key)}
-              <li>
-                <Link
-                  href={cell.href}
-                  variant="plain"
-                  extraClass="signal-cell tone-{cell.tone}"
-                  ariaLabel={`${cell.label} jobs: ${formatCount(cell.count)}`}
-                >
-                  <span class="signal-cell-label">{cell.label}</span>
-                  <span class="signal-cell-count mono">{formatCount(cell.count)}</span>
-                </Link>
-              </li>
-            {/each}
-          </ul>
+      <article class="card kpi-card">
+        <div class="kpi-head">
+          <span class="kpi-label">Dependencies</span>
+          <span class="kpi-icon" aria-hidden="true">
+            <Icon name="dependencies" />
+          </span>
         </div>
-      </div>
+        <div class="kpi-value">
+          {healthyDependencies}<span class="kpi-unit">/{dependencies.length}</span>
+        </div>
+        <p class="kpi-base tone-{dependencyTone}">{dependencyBase}</p>
+      </article>
+
+      <article class="card kpi-card">
+        <div class="kpi-head">
+          <span class="kpi-label">Workers</span>
+          <span class="kpi-icon" aria-hidden="true">
+            <Icon name="workers" />
+          </span>
+        </div>
+        <div class="kpi-value">{formatCount(totalWorkers)}</div>
+        <p class="kpi-base">{workerFacts}</p>
+      </article>
+
+      <article class="card kpi-card">
+        <div class="kpi-head">
+          <span class="kpi-label">Jobs</span>
+          <span class="kpi-icon" aria-hidden="true">
+            <Icon name="jobs" />
+          </span>
+        </div>
+        <div class="kpi-value">{formatCount(totalJobs)}</div>
+        <p class="kpi-base">{jobFacts}</p>
+      </article>
     </section>
 
-    <div class="overview-grid">
-      <section class="panel issues-panel" aria-labelledby="issues-title">
-        <div class="panel-header">
-          <div>
-            <p class="panel-kicker">Attention</p>
-            <h2 id="issues-title" class="panel-title">Active issues</h2>
-          </div>
-          <span class="panel-count mono">{issues.length}</span>
+    <div class="board-grid">
+      <section class="card board-card" aria-labelledby="issues-title">
+        <div class="card-heading">
+          <h2 id="issues-title" class="card-title">Active issues</h2>
+          {#if issues.length > 0}
+            <span class="count-badge">{issues.length}</span>
+          {/if}
         </div>
 
         {#if issues.length === 0}
-          <div class="all-clear">
-            <span class="all-clear-mark" aria-hidden="true">✓</span>
-            <div>
-              <p class="all-clear-title">No active issues detected</p>
-              <p class="muted">
-                Coordinator, dependencies, workers, and jobs report no active problems in this snapshot.
-              </p>
-            </div>
+          <div class="clear-row">
+            <span class="tone-ok" aria-hidden="true">
+              <Icon name="check-circle" size={16} strokeWidth={1.4} />
+            </span>
+            <span>No active issues</span>
           </div>
         {:else}
-          <ul class="issues-list">
+          <ul class="issue-list">
             {#each issues as issue (issue.id)}
-              <li class="issue-row issue-{issue.tone}">
-                <span class="issue-mark" aria-hidden="true">!</span>
+              <li class="issue-row tone-{issue.tone}">
+                <span class="issue-icon" aria-hidden="true">
+                  <Icon
+                    name={issue.tone === 'danger' ? 'diamond-alert' : 'alert'}
+                    size={16}
+                    strokeWidth={1.4}
+                  />
+                </span>
                 <div class="issue-copy">
                   <p class="issue-title">{issue.title}</p>
-                  <p class="issue-detail">{issue.detail}</p>
+                  {#if issue.detail}
+                    <p class="issue-detail">{issue.detail}</p>
+                  {/if}
                 </div>
                 {#if issue.href && issue.linkLabel}
-                  <Link href={issue.href} variant="inline" extraClass="issue-link">
+                  <Link href={issue.href} variant="inline" extraClass="action-link">
                     {issue.linkLabel}
                   </Link>
                 {/if}
@@ -322,52 +392,61 @@
         {/if}
       </section>
 
-      <section class="panel health-panel" aria-labelledby="health-title">
-        <div class="panel-header">
-          <div>
-            <p class="panel-kicker">Checks</p>
-            <h2 id="health-title" class="panel-title">Health</h2>
-          </div>
-          <StaleTag />
+      <section class="card board-card" aria-labelledby="health-title">
+        <div class="card-heading">
+          <h2 id="health-title" class="card-title">Dependencies</h2>
+          <span class="card-sub">{healthyDependencies}/{dependencies.length} healthy</span>
         </div>
 
-        <div class="health-coordinator">
-          <div>
-            <p class="health-label">Coordinator</p>
-            <p class="muted health-note">
-              Reachability is checked separately from dependency health.
-            </p>
-          </div>
-          <div class="health-coordinator-status">
-            <StatusBadge
-              label={coordinatorInfo.label}
-              tone={coordinatorInfo.tone}
-              {stale}
-            />
-            <Timestamp value={healthData?.checked_at ?? data.checked_at} mode="compact" />
-          </div>
-        </div>
-
-        <ul class="dependency-list">
+        <ul class="service-list">
           {#each dependencies as entry (entry.key)}
             {@const meta = dependencyStatusMeta(entry.dep.status)}
-            <li class="dependency-card">
-              <div class="dependency-head">
-                <h3>{entry.name}</h3>
+            <li class="service-row tone-{meta.tone}">
+              <div class="service-main">
+                <span class="service-name">{entry.name}</span>
                 <StatusBadge label={meta.label} tone={meta.tone} {stale} />
               </div>
-              <p class="dependency-time">
-                Checked <Timestamp value={entry.dep.checked_at ?? healthData?.checked_at} mode="compact" />
+              <p class="service-meta">
+                Checked
+                <Timestamp value={entry.dep.checked_at ?? healthData?.checked_at} mode="compact" />
               </p>
               {#if entry.dep.error}
-                <p class="dependency-error">{entry.dep.error}</p>
-              {:else}
-                <p class="dependency-ok">No error reported</p>
+                <p class="service-error">{entry.dep.error}</p>
               {/if}
             </li>
           {/each}
         </ul>
       </section>
+    </div>
+
+    <div class="breakdown-grid">
+      {#each breakdownGroups as group (group.key)}
+        <section class="card board-card" aria-labelledby="{group.key}-states-title">
+          <div class="card-heading">
+            <h2 id="{group.key}-states-title" class="card-title">{group.title}</h2>
+            <Link href={group.href} variant="inline" extraClass="card-link">
+              {group.linkLabel}
+              <Icon name="arrow-right" size={13} />
+            </Link>
+          </div>
+          <ul class="state-list">
+            {#each group.cells as cell (cell.key)}
+              <li>
+                <Link href={cell.href} variant="plain" extraClass="state-row tone-{cell.tone}">
+                  <span class="state-label">{cell.label}</span>
+                  <span class="state-value">{formatCount(cell.count)}</span>
+                  <span class="share-track" aria-hidden="true">
+                    <span
+                      class="share-fill"
+                      style={`width: ${share(cell.count, group.total)}%`}
+                    ></span>
+                  </span>
+                </Link>
+              </li>
+            {/each}
+          </ul>
+        </section>
+      {/each}
     </div>
   {/if}
 </div>

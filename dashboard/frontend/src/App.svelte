@@ -2,8 +2,7 @@
   import { onMount } from 'svelte';
   import { initMonitor } from './lib/monitor';
   import { location } from './lib/router';
-  import Sidebar from './lib/components/Sidebar.svelte';
-  import TopBar from './lib/components/TopBar.svelte';
+  import AppHeader from './lib/components/AppHeader.svelte';
   import ConnectionBanner from './lib/components/ConnectionBanner.svelte';
   import OverviewPage from './lib/pages/OverviewPage.svelte';
   import WorkersPage from './lib/pages/WorkersPage.svelte';
@@ -39,24 +38,21 @@
 <a class="skip-link" href="#main-content" onclick={focusMain}>Skip to main content</a>
 
 <div class="app-shell">
-  <Sidebar />
-  <div class="app-main">
-    <TopBar />
+  <AppHeader />
+  <main id="main-content" tabindex="-1" class="workspace">
     <ConnectionBanner />
-    <main id="main-content" tabindex="-1" class="workspace">
-      {#if routeName === 'overview'}
-        <OverviewPage />
-      {:else if routeName === 'workers'}
-        <WorkersPage />
-      {:else if routeName === 'worker'}
-        <WorkerDetailPage />
-      {:else if routeName === 'jobs'}
-        <JobsPage />
-      {:else if routeName === 'job'}
-        <JobDetailPage />
-      {:else}
-        <NotFoundPage />
-      {/if}
-    </main>
-  </div>
+    {#if routeName === 'overview'}
+      <OverviewPage />
+    {:else if routeName === 'workers'}
+      <WorkersPage />
+    {:else if routeName === 'worker'}
+      <WorkerDetailPage />
+    {:else if routeName === 'jobs'}
+      <JobsPage />
+    {:else if routeName === 'job'}
+      <JobDetailPage />
+    {:else}
+      <NotFoundPage />
+    {/if}
+  </main>
 </div>

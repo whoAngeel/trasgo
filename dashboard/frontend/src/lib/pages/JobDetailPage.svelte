@@ -15,6 +15,7 @@
   import StaleTag from '../components/StaleTag.svelte';
   import Timestamp from '../components/Timestamp.svelte';
   import ProgressBar from '../components/ProgressBar.svelte';
+  import Icon from '../components/Icon.svelte';
 
   $: routeId = $location.route.id ?? '';
   $: detail = $jobDetail.id === routeId ? $jobDetail : null;
@@ -29,17 +30,16 @@
 
 <div class="page">
   <div class="page-heading">
-    <div>
-      <Link href={backHref} variant="back">← Back to jobs</Link>
-      <p class="eyebrow">Job detail</p>
+    <div class="heading-main">
+      <Link href={backHref} variant="back"><Icon name="arrow-left" /> Back to jobs</Link>
       <h1 class="mono detail-id">{routeId || 'Job'}</h1>
       {#if job}
-        <p class="page-lede">
+        <p class="detail-sub">
           {primaryText(job.type) ?? 'Unavailable type'} · {job.id}
         </p>
       {/if}
     </div>
-    <div class="heading-meta">
+    <div class="page-meta">
       <StaleTag />
       {#if stateMeta}
         <StatusBadge label={stateMeta.label} tone={stateMeta.tone} {stale} />
@@ -70,12 +70,9 @@
       </div>
     {/if}
 
-    <section class="panel progress-panel" aria-labelledby="progress-title">
+    <section class="card progress-panel" aria-labelledby="progress-title">
       <div class="panel-header">
-        <div>
-          <p class="panel-kicker">Diagnosis</p>
-          <h2 id="progress-title" class="panel-title">Progress and attempts</h2>
-        </div>
+        <h2 id="progress-title" class="panel-title">Progress and attempts</h2>
         <StatusBadge
           label={stateMeta!.label}
           tone={stateMeta!.tone}
@@ -83,7 +80,7 @@
         />
       </div>
       <div class="progress-hero">
-        <span class="progress-figure mono">{formatProgress(job.progress)}</span>
+        <span class="progress-figure">{formatProgress(job.progress)}</span>
         <div class="progress-hero-track">
           <ProgressBar value={job.progress} label={`Job ${job.id} progress`} />
         </div>
@@ -91,7 +88,7 @@
       <dl class="summary-stats">
         <div>
           <dt>Attempts</dt>
-          <dd class="mono">{formatCount(job.attempts)}</dd>
+          <dd>{formatCount(job.attempts)}</dd>
         </div>
         <div>
           <dt>Worker</dt>
@@ -113,12 +110,9 @@
     </section>
 
     <div class="detail-grid">
-      <section class="panel detail-panel" aria-labelledby="job-fields-title">
+      <section class="card detail-panel" aria-labelledby="job-fields-title">
         <div class="panel-header">
-          <div>
-            <p class="panel-kicker">Record</p>
-            <h2 id="job-fields-title" class="panel-title">Job fields</h2>
-          </div>
+          <h2 id="job-fields-title" class="panel-title">Job fields</h2>
         </div>
         <dl class="detail-list">
           <div class="detail-row">
@@ -127,7 +121,7 @@
           </div>
           <div class="detail-row">
             <dt>Type</dt>
-            <dd class="mono">{primaryText(job.type) ?? 'Unavailable'}</dd>
+            <dd>{primaryText(job.type) ?? 'Unavailable'}</dd>
           </div>
           <div class="detail-row">
             <dt>State</dt>
@@ -153,17 +147,14 @@
           </div>
           <div class="detail-row">
             <dt>Attempts</dt>
-            <dd class="mono">{formatCount(job.attempts)}</dd>
+            <dd>{formatCount(job.attempts)}</dd>
           </div>
         </dl>
       </section>
 
-      <section class="panel detail-panel" aria-labelledby="timestamps-title">
+      <section class="card detail-panel" aria-labelledby="timestamps-title">
         <div class="panel-header">
-          <div>
-            <p class="panel-kicker">Timeline</p>
-            <h2 id="timestamps-title" class="panel-title">Timestamps</h2>
-          </div>
+          <h2 id="timestamps-title" class="panel-title">Timestamps</h2>
         </div>
         <dl class="detail-list">
           <div class="detail-row">
@@ -183,27 +174,17 @@
             <dd><Timestamp value={job.finished_at} mode="both" /></dd>
           </div>
         </dl>
-        <p class="panel-footnote">
-          Timestamps are displayed in your local timezone. Missing marks appear as unavailable.
-        </p>
       </section>
 
-      <section class="panel detail-panel detail-wide" aria-labelledby="last-error-title">
+      <section class="card detail-panel detail-wide" aria-labelledby="last-error-title">
         <div class="panel-header">
-          <div>
-            <p class="panel-kicker">Sanitized</p>
-            <h2 id="last-error-title" class="panel-title">Last error</h2>
-          </div>
+          <h2 id="last-error-title" class="panel-title">Last error</h2>
         </div>
         {#if lastError}
           <p class="error-message">{lastError}</p>
         {:else}
-          <p class="no-error">No error reported for this job.</p>
+          <p class="no-error">No error reported</p>
         {/if}
-        <p class="panel-footnote">
-          Only the coordinator's sanitized, length-limited error message is shown. Job inputs, results,
-          per-attempt history, and document contents are not exposed by this read-only dashboard.
-        </p>
       </section>
     </div>
   {/if}

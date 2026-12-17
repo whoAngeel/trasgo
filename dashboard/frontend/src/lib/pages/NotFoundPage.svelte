@@ -5,11 +5,7 @@
 
 <div class="page">
   <div class="page-heading">
-    <div>
-      <p class="eyebrow">Navigation</p>
-      <h1>View not found</h1>
-      <p class="page-lede">The requested dashboard view does not exist.</p>
-    </div>
+    <h1>View not found</h1>
   </div>
 
   <EmptyState

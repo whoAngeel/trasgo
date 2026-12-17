@@ -1,4 +1,4 @@
-.PHONY: test-executor-race proto server client build stream-client nats-up nats-down nats-logs publisher subscriber js-setup js-publisher js-consumer
+.PHONY: dev dev-down test-executor-race proto server client build stream-client nats-up nats-down nats-logs publisher subscriber js-setup js-publisher js-consumer
 
 proto:
 	mkdir -p gen
@@ -50,3 +50,24 @@ js-consumer:
 # the race runtime's default 1s sleep at each subprocess exit.
 test-executor-race:
 	GORACE="atexit_sleep_ms=0" go test -race -count=100 -timeout=15m ./internal/executor
+
+# Isolated local development stack: NATS (labs/), coordinator, dashboard
+# service and Vite. Insecure settings are for loopback development only.
+# Open http://127.0.0.1:5173. Ctrl+C stops the three processes; run
+# `make dev-down` to also stop NATS.
+DEV_DB ?= /tmp/trasgo-dev.db
+
+dev: nats-up
+	@trap 'kill 0' INT TERM EXIT; \
+	COORDINATOR_API_INSECURE=true \
+	COORDINATOR_GRPC_INSECURE=true \
+	COORDINATOR_NATS_INSECURE=true \
+	WORKER_DB_PATH=$(DEV_DB) \
+	go run ./cmd/server & \
+	DASHBOARD_COORDINATOR_TOKEN=$$(openssl rand -hex 32) \
+	DASHBOARD_ENVIRONMENT=dev \
+	go run ./cmd/dashboard & \
+	cd dashboard/frontend && npm install --no-audit --no-fund && npm run dev & \
+	wait
+
+dev-down: nats-down

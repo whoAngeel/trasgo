@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import { connection, retryNow } from '../monitor';
+  import Icon from './Icon.svelte';
   import Timestamp from './Timestamp.svelte';
 
   let now = Date.now();
@@ -28,7 +29,7 @@
       {#if $connection.syncing}
         <span class="sync-spinner"></span>
       {:else}
-        <span class="disconnect-mark">!</span>
+        <Icon name="alert" />
       {/if}
     </div>
     <div class="connection-banner-copy">

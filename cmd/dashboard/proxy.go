@@ -408,6 +408,13 @@ func (d *dashboard) proxyEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
+	// An initial comment forces a body byte out immediately. Some
+	// intermediaries (for example the Vite dev proxy) hold the response
+	// headers until the first body byte, which keeps EventSource from ever
+	// reaching "open" while the stream is idle. Clients ignore SSE comments.
+	if _, err := io.WriteString(w, ": connected\n\n"); err != nil {
+		return
+	}
 	flusher.Flush()
 
 	reader := bufio.NewReaderSize(resp.Body, 32*1024)

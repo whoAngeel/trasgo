@@ -19,6 +19,7 @@
   import StatusBadge from '../components/StatusBadge.svelte';
   import StaleTag from '../components/StaleTag.svelte';
   import Timestamp from '../components/Timestamp.svelte';
+  import Icon from '../components/Icon.svelte';
 
   $: stale = $connection.phase !== 'live';
   $: items = $workers.items;
@@ -26,17 +27,11 @@
 
 <div class="page">
   <div class="page-heading">
-    <div>
-      <p class="eyebrow">Fleet</p>
-      <h1>Workers</h1>
-      <p class="page-lede">
-        Effective state, last contact, and applied availability for registered workers.
-      </p>
-    </div>
-    <div class="heading-meta">
+    <h1>Workers</h1>
+    <div class="page-meta">
       <StaleTag />
       {#if items}
-        <span class="as-of">
+        <span class="meta-text">
           {items.length} registered · loaded
           <Timestamp value={$workers.loadedAt} mode="relative" />
         </span>
@@ -76,10 +71,10 @@
         message="Workers appear here after they register with the coordinator. The list updates automatically when workers report."
       />
     {:else}
-      <section class="panel list-panel" aria-labelledby="workers-list-title" aria-busy={$workers.loading}>
+      <section class="card list-panel" aria-labelledby="workers-list-title" aria-busy={$workers.loading}>
         <div class="list-header">
-          <h2 id="workers-list-title" class="list-heading">Registered workers</h2>
-          <span class="list-count">{items.length} total</span>
+          <h2 id="workers-list-title" class="card-title">Registered workers</h2>
+          <span class="card-sub">{items.length} total</span>
         </div>
         <ul class="record-list">
           {#each items as worker (worker.id)}
@@ -92,7 +87,6 @@
               <Link href={workerDetailHref(worker.id)} variant="row">
                 <div class="worker-grid worker-row-grid">
                   <div class="worker-identity">
-                    <span class="state-rail tone-{stateMeta.tone}" aria-hidden="true"></span>
                     <div class="identity-copy">
                       <span class="record-id mono">{worker.id}</span>
                       <span class="record-sub">
@@ -125,7 +119,7 @@
                     <span class="cell-label">Applied availability</span>
                     {#if av.mode}
                       <span class="availability-line">
-                        <span class="mono availability-mode">{availabilityModeLabel(av.mode)}</span>
+                        <span class="availability-mode">{availabilityModeLabel(av.mode)}</span>
                         <span class="availability-revision">
                           rev {av.revision ?? '—'}
                         </span>
@@ -138,7 +132,7 @@
                     {/if}
                   </div>
 
-                  <span class="row-chevron" aria-hidden="true">→</span>
+                  <span class="row-chevron" aria-hidden="true"><Icon name="arrow-right" /></span>
                   <span class="visually-hidden">Open worker detail</span>
                 </div>
               </Link>
