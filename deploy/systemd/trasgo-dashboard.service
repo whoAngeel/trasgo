@@ -1,0 +1,44 @@
+# Trasgo read-only monitoring dashboard on apps01.
+# Install: /etc/systemd/system/trasgo-dashboard.service
+# Requires: system user "trasgo-dashboard" (no login, no sudo),
+# /opt/trasgo/dashboard/current/bin/trasgo-dashboard,
+# /opt/trasgo/dashboard/current/dist/index.html with its assets, and
+# /etc/trasgo/dashboard.env (root:root 0600).
+#
+# The service listens only on loopback (DASHBOARD_ADDR=127.0.0.1:8080). The
+# operator reaches it through an SSH local port forward; do not publish or
+# proxy this port through Caddy. The read-only coordinator token stays in the
+# service and is never exposed to the browser.
+[Unit]
+Description=Trasgo read-only monitoring dashboard
+Documentation=https://github.com/whoAngeel/trasgo/blob/main/docs/monitoring-dashboard-deployment.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=trasgo-dashboard
+Group=trasgo-dashboard
+EnvironmentFile=/etc/trasgo/dashboard.env
+WorkingDirectory=/opt/trasgo/dashboard/current
+ExecStart=/opt/trasgo/dashboard/current/bin/trasgo-dashboard
+Restart=on-failure
+RestartSec=5s
+
+# The dashboard only reads its configuration and static files; it needs no
+# writable state directory.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

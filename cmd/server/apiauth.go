@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"net"
@@ -9,9 +10,11 @@ import (
 )
 
 const (
-	envAPIToken    = "COORDINATOR_API_TOKEN"
-	envAPIInsecure = "COORDINATOR_API_INSECURE"
-	envHTTPAddr    = "COORDINATOR_HTTP_ADDR"
+	envAPIToken       = "COORDINATOR_API_TOKEN"
+	envAPIReadToken   = "COORDINATOR_API_READ_TOKEN"
+	envAPIReadOnlyAlt = "COORDINATOR_API_READONLY_TOKEN"
+	envAPIInsecure    = "COORDINATOR_API_INSECURE"
+	envHTTPAddr       = "COORDINATOR_HTTP_ADDR"
 
 	// httpAddr is the default REST listener. It stays on loopback unless
 	// COORDINATOR_HTTP_ADDR says otherwise (for example inside a container
@@ -24,17 +27,35 @@ const (
 
 // apiAuthSettings is the validated REST authentication configuration.
 type apiAuthSettings struct {
-	// Token protects /api/v1; empty only when Insecure is true.
-	Token    string
-	Insecure bool
+	// Token protects /api/v1 with full read-write access; empty only when
+	// Insecure is true.
+	Token string
+	// ReadToken, when set, allows only read-only GET/HEAD requests. It is
+	// optional and must differ from Token.
+	ReadToken string
+	Insecure  bool
 }
 
-// loadAPIAuth reads the REST authentication configuration. A token is
-// required by default. COORDINATOR_API_INSECURE=true disables authentication
-// only for a loopback listener and never together with a token. There is no
-// automatic fallback to the insecure mode.
+// loadAPIAuth reads the REST authentication configuration. A write-capable
+// token is required by default; an optional distinct read-only token can be
+// configured for monitoring clients. COORDINATOR_API_INSECURE=true disables
+// authentication only for a loopback listener and never together with either
+// token. There is no automatic fallback to the insecure mode.
 func loadAPIAuth(getenv func(string) string, listenAddr string) (apiAuthSettings, error) {
 	token := getenv(envAPIToken)
+	readToken := getenv(envAPIReadToken)
+	alias := getenv(envAPIReadOnlyAlt)
+	readTokenEnv := envAPIReadToken
+	if readToken == "" {
+		readToken = alias
+		if readToken != "" {
+			readTokenEnv = envAPIReadOnlyAlt
+		}
+	} else if alias != "" && !sameSecret(alias, readToken) {
+		return apiAuthSettings{}, fmt.Errorf(
+			"%s and %s are contradictory; set only one", envAPIReadToken, envAPIReadOnlyAlt,
+		)
+	}
 	insecure, err := parseInsecureFlag(getenv(envAPIInsecure))
 	if err != nil {
 		return apiAuthSettings{}, err
@@ -44,6 +65,10 @@ func loadAPIAuth(getenv func(string) string, listenAddr string) (apiAuthSettings
 	case insecure && token != "":
 		return apiAuthSettings{}, fmt.Errorf(
 			"%s and %s=true are contradictory; set only one", envAPIToken, envAPIInsecure,
+		)
+	case insecure && readToken != "":
+		return apiAuthSettings{}, fmt.Errorf(
+			"%s and %s=true are contradictory; set only one", readTokenEnv, envAPIInsecure,
 		)
 	case insecure:
 		if !isLoopbackAddr(listenAddr) {
@@ -59,15 +84,39 @@ func loadAPIAuth(getenv func(string) string, listenAddr string) (apiAuthSettings
 		)
 	}
 
-	if len(token) < minAPITokenLength {
-		return apiAuthSettings{}, fmt.Errorf(
-			"%s must be at least %d characters (openssl rand -hex 32)", envAPIToken, minAPITokenLength,
+	if err := validateAPIToken(envAPIToken, token); err != nil {
+		return apiAuthSettings{}, err
+	}
+	if readToken != "" {
+		if err := validateAPIToken(readTokenEnv, readToken); err != nil {
+			return apiAuthSettings{}, err
+		}
+		if sameSecret(token, readToken) {
+			return apiAuthSettings{}, fmt.Errorf(
+				"%s must differ from %s", readTokenEnv, envAPIToken,
+			)
+		}
+	}
+	return apiAuthSettings{Token: token, ReadToken: readToken}, nil
+}
+
+func validateAPIToken(name, value string) error {
+	if len(value) < minAPITokenLength {
+		return fmt.Errorf(
+			"%s must be at least %d characters (openssl rand -hex 32)", name, minAPITokenLength,
 		)
 	}
-	if strings.ContainsFunc(token, func(r rune) bool { return r <= ' ' || r == 0x7f }) {
-		return apiAuthSettings{}, errors.New(envAPIToken + " must not contain whitespace or control characters")
+	if strings.ContainsFunc(value, func(r rune) bool { return r <= ' ' || r == 0x7f }) {
+		return errors.New(name + " must not contain whitespace or control characters")
 	}
-	return apiAuthSettings{Token: token}, nil
+	return nil
+}
+
+func sameSecret(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
 // loadHTTPAddr returns the REST listen address: COORDINATOR_HTTP_ADDR when set,

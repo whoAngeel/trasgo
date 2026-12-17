@@ -2,23 +2,26 @@
 
 La API REST del coordinador (por defecto `127.0.0.1:3051`) protege todo el grupo
 `/api/v1` con un token estático enviado como `Authorization: Bearer <token>`.
-No hay usuarios, roles, JWT ni OAuth2: quien tiene el token tiene acceso
-completo a la API.
+No hay usuarios ni JWT: el token de escritura tiene acceso completo a la API y
+un segundo token opcional de solo lectura solo permite `GET` y `HEAD`.
 
 ## Variables de entorno
 
 | Variable | Descripción |
 | --- | --- |
-| `COORDINATOR_API_TOKEN` | Token de acceso. Obligatorio por defecto. Mínimo 64 caracteres, sin espacios ni caracteres de control. |
+| `COORDINATOR_API_TOKEN` | Token de acceso completo (lectura y escritura). Obligatorio por defecto. Mínimo 64 caracteres, sin espacios ni caracteres de control. |
+| `COORDINATOR_API_READ_TOKEN` | Token opcional de solo lectura, distinto del anterior. Mínimo 64 caracteres, sin espacios ni caracteres de control. También se acepta `COORDINATOR_API_READONLY_TOKEN` como alias. |
 | `COORDINATOR_API_INSECURE` | `true` desactiva la autenticación, solo para desarrollo. Valor por defecto `false`. |
 | `COORDINATOR_HTTP_ADDR` | Dirección `host:puerto` del listener REST. Valor por defecto `127.0.0.1:3051`. Un valor inválido hace fallar el arranque. |
 
 El coordinador valida la configuración antes de abrir cualquier recurso:
 
-- Sin token y sin `COORDINATOR_API_INSECURE=true`: el arranque falla. No hay
-  paso automático al modo inseguro.
-- Token y `COORDINATOR_API_INSECURE=true` a la vez: configuración
+- Sin `COORDINATOR_API_TOKEN` y sin `COORDINATOR_API_INSECURE=true`: el
+  arranque falla. Un token de lectura por sí solo no habilita el arranque y no
+  hay paso automático al modo inseguro.
+- Cualquier token y `COORDINATOR_API_INSECURE=true` a la vez: configuración
   contradictoria, el arranque falla.
+- El token de lectura no puede ser igual al de escritura.
 - `COORDINATOR_API_INSECURE=true` solo se acepta si el listener HTTP está en
   loopback (`COORDINATOR_HTTP_ADDR` sin definir o con un host de loopback) y deja un aviso en el log.
 
@@ -36,18 +39,32 @@ un archivo con permisos `0600` del usuario del servicio:
 COORDINATOR_API_TOKEN=$(openssl rand -hex 32)
 ```
 
-Para cambiar el token, generar uno nuevo, actualizar la variable y reiniciar
-el coordinador; el token anterior deja de valer en ese momento.
+Para cambiar un token, generar uno nuevo, actualizar la variable y reiniciar
+el coordinador; el token anterior deja de valer en ese momento. Si hay token de
+lectura, debe generarse por separado:
+
+```sh
+COORDINATOR_API_READ_TOKEN=$(openssl rand -hex 32)
+```
 
 ## Ejemplos
 
 ```sh
-TOKEN=...   # el valor de COORDINATOR_API_TOKEN
+TOKEN=...        # el valor de COORDINATOR_API_TOKEN
+READ_TOKEN=...   # el valor de COORDINATOR_API_READ_TOKEN
 
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:3051/api/v1/jobs
 
+curl -s -H "Authorization: Bearer $READ_TOKEN" http://127.0.0.1:3051/api/v1/workers
+
 curl -s -X POST http://127.0.0.1:3051/api/v1/jobs \
   -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"type":"simulation","input":"{}"}'
+
+# Con el token de solo lectura, la escritura se rechaza con 403.
+curl -s -X POST http://127.0.0.1:3051/api/v1/jobs \
+  -H "Authorization: Bearer $READ_TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"type":"simulation","input":"{}"}'
 
@@ -71,10 +88,17 @@ COORDINATOR_API_INSECURE=true go run ./cmd/server
   vacío, espacios adicionales) devuelven `401` con `WWW-Authenticate: Bearer`
   y `{"error":"unauthorized"}`. El rechazo ocurre antes del handler, así que
   una solicitud no autorizada no crea jobs ni sube documentos.
+- El token de escritura mantiene acceso completo. El token de solo lectura
+  únicamente autoriza `GET` y `HEAD`; cualquier otro método devuelve
+  `403 {"error":"forbidden"}` antes del handler, sin efectos secundarios.
+- Con el token de lectura, los `GET` existentes usan proyecciones seguras: los
+  jobs omiten `input`, `result` y `error` e incluyen `attempts`; los documentos
+  omiten `original_name`, `sha256` y `error`. El token de escritura conserva
+  las respuestas completas de siempre.
 - El esquema `Bearer` no distingue mayúsculas y minúsculas; el token sí.
-- El token se compara en tiempo constante (`crypto/subtle`).
+- Los tokens se comparan en tiempo constante (`crypto/subtle`).
 - `GET /health` sigue siendo público y solo responde `{"status":"ok"}`.
-- El token y el encabezado `Authorization` no se registran en los logs.
+- Los tokens y el encabezado `Authorization` no se registran en los logs.
 - Gin no confía en ningún proxy: `X-Forwarded-For` y `X-Real-IP` se ignoran
   para determinar la IP del cliente.
 
@@ -92,8 +116,11 @@ ese puerto.
 
 ## Limitaciones
 
-- Un único token compartido, sin usuarios ni permisos por endpoint.
+- Como máximo un token de escritura y un token de lectura, sin usuarios ni
+  permisos por endpoint más allá de la separación lectura/escritura.
 - Sin rotación automática ni múltiples tokens válidos a la vez: el cambio de
   token requiere reiniciar el coordinador.
 - Sin límite de intentos fallidos (rate limiting).
 - En modo inseguro no hay autenticación alguna.
+- El contrato de consulta y eventos del dashboard está en
+  `docs/monitoring-dashboard-api.md`.

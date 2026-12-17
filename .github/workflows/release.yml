@@ -58,6 +58,11 @@ jobs:
         run: docker pull -q "$(sed -nE 's/^FROM ([^ ]+)$/\1/p' deploy/docker/coordinator.Dockerfile)"
       - name: Build the image
         run: deploy/docker/build-image.sh dist
+      - name: Build the dashboard artifact
+        run: |
+          deploy/dashboard/build.sh dist/dashboard
+          tar -C dist/dashboard -czf dist/trasgo-dashboard.tar.gz bin dist
+          (cd dist && sha256sum trasgo-dashboard.tar.gz > trasgo-dashboard.sha256)
       - name: Push the image
         env:
           GH_TOKEN: ${{ github.token }}
@@ -83,4 +88,5 @@ jobs:
           } >"$RUNNER_TEMP/notes.md"
           gh release create "$TAG" --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" \
             dist/trasgo-coordinator dist/trasgo-worker dist/BUILDINFO dist/SHA256SUMS \
-            dist/trasgo-coordinator-image.tar.gz
+            dist/trasgo-coordinator-image.tar.gz dist/trasgo-dashboard.tar.gz \
+            dist/trasgo-dashboard.sha256

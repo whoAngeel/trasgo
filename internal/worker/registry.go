@@ -8,8 +8,9 @@ import (
 )
 
 type Registry struct {
-	mu      sync.RWMutex
-	workers map[string]Worker
+	mu       sync.RWMutex
+	workers  map[string]Worker
+	observer func(Worker)
 }
 
 func NewRegistry() *Registry {
@@ -18,9 +19,22 @@ func NewRegistry() *Registry {
 	}
 }
 
+// SetObserver installs a callback invoked after a successful registration or
+// heartbeat, outside the registry lock. A nil observer disables notifications.
+func (r *Registry) SetObserver(observer func(Worker)) {
+	r.mu.Lock()
+	r.observer = observer
+	r.mu.Unlock()
+}
+
+func (r *Registry) notify(observer func(Worker), w Worker) {
+	if observer != nil {
+		observer(w)
+	}
+}
+
 func (r *Registry) Register(w Worker) Worker {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 
 	now := time.Now()
 
@@ -35,19 +49,24 @@ func (r *Registry) Register(w Worker) Worker {
 	w.Capabilities = slices.Clone(w.Capabilities)
 
 	r.workers[w.ID] = w
+	observer := r.observer
 
-	w.Capabilities = slices.Clone(w.Capabilities)
+	snapshot := w
+	snapshot.Capabilities = slices.Clone(w.Capabilities)
 
-	return w
+	r.mu.Unlock()
+
+	r.notify(observer, snapshot)
+
+	return snapshot
 }
 
 func (r *Registry) Heartbeat(id string, state State) bool {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 
 	w, exists := r.workers[id]
-
 	if !exists {
+		r.mu.Unlock()
 		return false
 	}
 
@@ -55,6 +74,14 @@ func (r *Registry) Heartbeat(id string, state State) bool {
 	w.LastSeen = time.Now()
 
 	r.workers[id] = w
+	observer := r.observer
+
+	snapshot := w
+	snapshot.Capabilities = slices.Clone(w.Capabilities)
+
+	r.mu.Unlock()
+
+	r.notify(observer, snapshot)
 
 	return true
 }
@@ -71,10 +98,10 @@ func (r *Registry) RecordHeartbeat(
 	reportedAt time.Time,
 ) (changed bool, exists bool) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 
 	w, ok := r.workers[id]
 	if !ok {
+		r.mu.Unlock()
 		return false, false
 	}
 
@@ -94,6 +121,14 @@ func (r *Registry) RecordHeartbeat(
 	}
 
 	r.workers[id] = w
+	observer := r.observer
+
+	snapshot := w
+	snapshot.Capabilities = slices.Clone(w.Capabilities)
+
+	r.mu.Unlock()
+
+	r.notify(observer, snapshot)
 
 	return changed, true
 }

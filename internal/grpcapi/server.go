@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/whoAngeel/worker/internal/job"
+	"github.com/whoAngeel/worker/internal/monitor"
 	"github.com/whoAngeel/worker/internal/worker"
 	"github.com/whoAngeel/worker/internal/workercontrol"
 
@@ -19,6 +20,10 @@ type Config struct {
 	// workers through heartbeat acknowledgements. A nil repository makes every
 	// acknowledgement report DESIRED_STATUS_UNAVAILABLE.
 	WorkerControl workercontrol.Repository
+
+	// Events, when set, publishes job.updated and worker.updated events for
+	// mutations performed through the gRPC contract.
+	Events *monitor.EventHub
 }
 
 // Validate comprueba la configuración del coordinador antes de que
@@ -51,6 +56,15 @@ func New(
 ) *Server {
 	if err := config.Validate(); err != nil {
 		panic(err)
+	}
+
+	events := config.Events
+	if events == nil {
+		events = monitor.EventHubForRegistry(workers)
+	}
+	if events != nil {
+		jobs = monitor.WithJobEvents(jobs, events)
+		monitor.ObserveWorkerRegistry(workers, events, config.WorkerTTL)
 	}
 
 	return &Server{

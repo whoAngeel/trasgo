@@ -21,6 +21,32 @@ func NewWorkerControlStore(db *sql.DB) *WorkerControlStore {
 
 var _ workercontrol.Repository = (*WorkerControlStore)(nil)
 
+// List returns every persisted desired mode ordered by worker_id. It is a
+// read-only enumeration used by the monitor worker snapshots.
+func (s *WorkerControlStore) List(ctx context.Context) ([]workercontrol.Desired, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT worker_id, desired_mode, revision, updated_at
+		FROM worker_control
+		ORDER BY worker_id ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("list worker control: %w", err)
+	}
+	defer rows.Close()
+
+	desired := make([]workercontrol.Desired, 0)
+	for rows.Next() {
+		row, err := scanWorkerControl(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan worker control: %w", err)
+		}
+		desired = append(desired, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate worker control: %w", err)
+	}
+	return desired, nil
+}
+
 // Get returns the persisted desired mode. It never creates rows.
 func (s *WorkerControlStore) Get(ctx context.Context, workerID string) (workercontrol.Desired, error) {
 	desired, err := scanWorkerControl(s.db.QueryRowContext(ctx, `

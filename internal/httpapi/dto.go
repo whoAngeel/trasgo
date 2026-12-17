@@ -62,6 +62,47 @@ func toJobResponse(j job.Job) JobResponse {
 	return response
 }
 
+// MonitorJobResponse is the safe read-only projection of a job. It omits the
+// job input, result and error text, which may contain sensitive parameters or
+// document content, and exposes only operational fields.
+type MonitorJobResponse struct {
+	ID         string     `json:"id"`
+	Type       string     `json:"type"`
+	State      string     `json:"state"`
+	WorkerID   string     `json:"worker_id,omitempty"`
+	DocumentID string     `json:"document_id,omitempty"`
+	Progress   uint32     `json:"progress"`
+	Attempts   uint64     `json:"attempts"`
+	CreatedAt  time.Time  `json:"created_at"`
+	UpdatedAt  time.Time  `json:"updated_at"`
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+}
+
+func toMonitorJobResponse(j job.Job) MonitorJobResponse {
+	response := MonitorJobResponse{
+		ID:         j.ID,
+		Type:       string(j.Type),
+		State:      string(j.State),
+		WorkerID:   j.WorkerID,
+		DocumentID: j.DocumentID,
+		Progress:   j.Progress,
+		Attempts:   j.Attempt,
+		CreatedAt:  j.CreatedAt,
+		UpdatedAt:  j.UpdatedAt,
+	}
+
+	if !j.StartedAt.IsZero() {
+		response.StartedAt = &j.StartedAt
+	}
+
+	if !j.FinishedAt.IsZero() {
+		response.FinishedAt = &j.FinishedAt
+	}
+
+	return response
+}
+
 type WorkerAppliedAvailability struct {
 	AppliedMode     *string    `json:"applied_mode"`
 	AppliedRevision uint64     `json:"applied_revision"`

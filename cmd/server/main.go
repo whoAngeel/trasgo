@@ -25,6 +25,7 @@ import (
 	"github.com/whoAngeel/worker/internal/grpctls"
 	"github.com/whoAngeel/worker/internal/httpapi"
 	"github.com/whoAngeel/worker/internal/messaging"
+	"github.com/whoAngeel/worker/internal/monitor"
 	"github.com/whoAngeel/worker/internal/natsconn"
 	"github.com/whoAngeel/worker/internal/outbox"
 	"github.com/whoAngeel/worker/internal/storage/sqlite"
@@ -293,12 +294,14 @@ func run() error {
 	// cierra antes que la base de datos.
 	defer func() { _ = db.Close() }()
 
-	repository := sqlite.NewJobStore(db)
+	monitorEvents := monitor.NewEventHub(monitor.DefaultEventBufferSize)
+	jobStore := sqlite.NewJobStore(db)
+	repository := monitor.WithJobEvents(jobStore, monitorEvents)
 
 	// Reporte de jobs históricos incompatibles: solo advierte. No cambia
 	// estados ni confirma mensajes de JetStream; un fallo de la consulta
 	// tampoco impide arrancar, porque el reporte es informativo.
-	warnings, err := incompatibleJobWarnings(ctx, repository, enabledTypes)
+	warnings, err := incompatibleJobWarnings(ctx, jobStore, enabledTypes)
 	if err != nil {
 		log.Printf("WARNING: could not check incompatible jobs: %v", err)
 	}
@@ -377,9 +380,18 @@ func run() error {
 		httpapi.WithEnabledJobTypes(enabledTypes),
 		httpapi.WithDocuments(document.NewService(documentStore, objects)),
 		httpapi.WithWorkerControl(sqlite.NewWorkerControlStore(db)),
+		httpapi.WithMonitorEvents(monitorEvents),
+		httpapi.WithMonitorHealth(monitor.NewHealth(monitor.HealthConfig{
+			Checks:     dependencyHealthChecks(db, nc, objects),
+			Version:    buildinfo.Version(),
+			CursorFunc: monitorEvents.Cursor,
+		})),
 	}
 	if !apiAuth.Insecure {
 		routerOptions = append(routerOptions, httpapi.WithAuthToken(apiAuth.Token))
+		if apiAuth.ReadToken != "" {
+			routerOptions = append(routerOptions, httpapi.WithReadToken(apiAuth.ReadToken))
+		}
 	}
 	router := httpapi.New(repository, registry, workerTTL, routerOptions...)
 
@@ -402,18 +414,25 @@ func run() error {
 		WorkerTTL:     workerTTL,
 		LeaseTTL:      jobLeaseTTL,
 		WorkerControl: sqlite.NewWorkerControlStore(db),
+		Events:        monitorEvents,
 	})
 
 	// Sin almacenamiento de objetos el RPC de acceso a documentos responde
 	// Unavailable; el resto de RPC siguen igual.
 	if presigner, ok := objects.(grpcapi.Presigner); ok {
-		api.EnableDocumentAccess(repository, presigner)
+		api.EnableDocumentAccess(jobStore, presigner)
 	}
 
 	pb.RegisterWorkerServiceServer(server, &workerServer{
 		Server:   api,
 		registry: registry,
 	})
+
+	workerEvents := monitor.NewWorkerStateWatcher(registry, monitorEvents, workerTTL)
+	registry.SetObserver(workerEvents.Observe)
+	go func() {
+		_ = workerEvents.Run(ctx, time.Second)
+	}()
 
 	log.Printf("Worker server is running on %s", grpcSettings.Addr)
 
