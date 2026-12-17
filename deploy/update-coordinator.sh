@@ -84,7 +84,8 @@ echo "== $current -> $version"
 
 # 1. Image.
 echo "== pulling $IMAGE:$version"
-docker pull -q "$IMAGE:$version" >/dev/null || die "cannot pull $IMAGE:$version (is the GHCR package public?)"
+docker pull -q "$IMAGE:$version" >/dev/null ||
+	die "cannot pull $IMAGE:$version (does the tag exist and is the GHCR package public?). Nothing was changed."
 label=$(docker image inspect "$IMAGE:$version" --format '{{index .Config.Labels "org.opencontainers.image.version"}}')
 [[ "$label" == "$version" ]] || die "image label says '$label', expected $version"
 echo "ok: image reports $label"
@@ -129,7 +130,11 @@ fi
 # 5. Verify.
 echo "== waiting for the coordinator"
 for _ in $(seq 1 24); do
-	if docker compose logs coordinator 2>/dev/null | grep -q "trasgo-coordinator $version " &&
+	# Read the logs into a variable first: with pipefail, `grep -q` closing the
+	# pipe early makes `docker compose logs` die of SIGPIPE and the pipeline
+	# report failure even though the line is there.
+	logs=$(docker compose logs coordinator 2>/dev/null || true)
+	if grep -q "trasgo-coordinator $version " <<<"$logs" &&
 		[[ "$(curl -s -o /dev/null -w '%{http_code}' "$HEALTH" || true)" == 200 ]]; then
 		echo "ok: coordinator runs $version and $HEALTH answers 200"
 		docker compose ps
