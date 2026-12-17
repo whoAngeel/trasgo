@@ -8,15 +8,12 @@ permissions:
   contents: read
 
 jobs:
-  ci:
-    uses: ./.github/workflows/ci.yml
-
   release:
     name: Build and publish
-    needs: ci
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
+      actions: read # look up the CI run of the tagged commit
       contents: write # GitHub release
       packages: write # GHCR image
     env:
@@ -34,6 +31,18 @@ jobs:
           fi
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
             echo "::error::$TAG does not point to a commit on main"
+            exit 1
+          fi
+      # The commit already went through the pull request and the push to main:
+      # do not run the whole suite a third time, require that it passed.
+      - name: Require a green CI run for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ok=$(gh run list -R "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" \
+            --status success --json conclusion --jq length)
+          if [[ "$ok" -lt 1 ]]; then
+            echo "::error::no successful CI run for $GITHUB_SHA: wait for the CI of main, then push the tag again"
             exit 1
           fi
       - uses: ./.github/actions/setup-build
