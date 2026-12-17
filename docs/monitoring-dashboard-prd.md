@@ -1,7 +1,9 @@
 # PRD: Dashboard operativo de Trasgo
 
-**Estado:** propuesta  
-**Versión objetivo:** v0.2.0  
+**Estado:** propuesta
+
+**Versión objetivo:** v0.2.0
+
 **Interfaz:** Svelte, inglés, tema oscuro, escritorio
 
 ## Problema y objetivo
